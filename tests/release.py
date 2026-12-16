@@ -14,6 +14,12 @@ def check_new(app):
     version = inspect(app)
     assert {f.name for f in (app/'Contents/MacOS').iterdir()} == {'KanataGUI', 'kg-control'}, 'unexpected launcher or missing executable'
     assert not plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('LSUIElement'), 'not a normal launchable app'
+    resources = app/'Contents/Resources'
+    for name in ('LICENSE', 'ThirdPartyNotices.txt'):
+        assert (resources/name).is_file(), f'missing {name}'
+        assert (resources/name).read_bytes() == (Path(__file__).resolve().parents[1]/name).read_bytes()
+    for exe in (app/'Contents/MacOS').iterdir():
+        assert b'/Users/' not in exe.read_bytes(), f'build machine path in {exe.name}'
     return version
 
 
@@ -73,7 +79,11 @@ def cycle(dmg, previous):
             new = mount/dest.name
             version = check_new(new)
             assert tuple(map(int, previous_version.split('.'))) < tuple(map(int, version.split('.')))
-            assert dmg.name in [f'Kanata-GUI-{version}-arm64{suffix}.dmg' for suffix in ('','-local')]
+            assert dmg.name in [f'Kanata-GUI-{version}-arm64{suffix}.dmg' for suffix in ('','-local','-adhoc')]
+            if dmg.name.endswith('-adhoc.dmg'):
+                for item in (new, new/'Contents/MacOS/kg-control'):
+                    signature = sp.check_output(['codesign', '-dv', item], stderr=sp.STDOUT)
+                    assert b'Signature=adhoc' in signature, 'unexpected signing identity'
             assert os.readlink(mount/'Applications') == '/Applications'
             # Simulate an existing 0.3.x install whose user removed the optional shortcut.
             sp.run(['defaults','write',domain,'LauncherShortcutOffered','-bool','true'],check=True)

@@ -1,6 +1,8 @@
 # kanata-gui
 
-Standalone Apple Silicon menu-bar manager. Rust handles service control, release verification, configuration, device selection and change detection; AppKit/SwiftUI draws the native UI. No Hammerspoon, Homebrew, web runtime or Python is needed to use the app. Requires macOS 14 or later on Apple Silicon. This is a local development build, not a notarized release.
+Standalone Apple Silicon menu-bar manager. Rust handles service control, release verification, configuration, device selection and change detection; AppKit/SwiftUI draws the native UI. No Hammerspoon, Homebrew, web runtime or Python is needed to use the app. Requires macOS 14 or later on Apple Silicon.
+
+[Download the latest Apple Silicon DMG](https://github.com/plasmadice/kanata-gui/releases/latest) and its `.sha256` file. **Ad-hoc signed, not notarized by Apple.** macOS cannot verify the publisher. To check the download, run `shasum -a 256 -c Kanata-GUI-0.4.0-arm64-adhoc.dmg.sha256` in the folder containing both files, adjusting the version if needed. A checksum detects a changed download, not who published it.
 
 Kanata GUI is licensed under the [MIT License](LICENSE). Kanata and the Karabiner virtual keyboard driver are separate projects with their own licenses.
 
@@ -8,7 +10,9 @@ Kanata GUI is licensed under the [MIT License](LICENSE). Kanata and the Karabine
 
 Open the versioned DMG, drag **Kanata GUI** to **Applications**, eject the image and open the installed app. Finder, Spotlight and launchers open this same app. Opening it a second time shows Settings. No launcher app is created. The small privileged controller remains separate under `/Library/KanataGUI` so that routine pause/resume doesn't need another password. The optional driver has its own vendor-managed components.
 
-Updates are manual. Once releases are published, use **Options → Latest Release** or **All Versions** to get a stable DMG from [GitHub Releases](https://github.com/plasmadice/kanata-gui/releases). Keep the last working DMG. Quit the GUI, replace the existing app in Applications with the newer or older version, then reopen it. Don't offboard: that removes managed components and preferences. Switching GUI versions doesn't install or downgrade Kanata or a driver. Older single-config versions see only the selected file. Updating again restores the saved list. Consult release notes for compatibility before rolling back.
+If macOS cannot verify the developer, only proceed if you trust the source. After trying to open the installed app, go to **System Settings → Privacy & Security → Open Anyway**, if available. See [Apple’s instructions](https://support.apple.com/en-us/102445). Stop if the checksum fails or macOS reports malware or damage. Do not disable Gatekeeper. Setup requires administrator approval, and updating an ad-hoc build may require granting permissions again.
+
+Updates are manual. Use **Options → Latest Release** or **All Versions** to get a stable DMG from [GitHub Releases](https://github.com/plasmadice/kanata-gui/releases). Keep the last working DMG. Quit the GUI, replace the existing app in Applications with the newer or older version, then reopen it. Don't offboard: that removes managed components and preferences. Switching GUI versions doesn't install or downgrade Kanata or a driver. Older single-config versions see only the selected file. Updating again restores the saved list. Consult release notes for compatibility before rolling back. Version 0.4.0 is the first public release; there is no earlier public DMG.
 
 Migrating from a development checkout? Quit first. Retire only your old forwarding app in `~/Applications` (bundle ID `dev.kanata-gui.launcher`) and keep the previous manager outside search paths for recovery. Verify your login item and optional GUI Accessibility grant after moving. Never remove an unrelated application just because its display name matches.
 

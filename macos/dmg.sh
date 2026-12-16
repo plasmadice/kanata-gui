@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local builds only. Never upload the ad-hoc image to GitHub Releases.
+
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
@@ -7,7 +7,13 @@ version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
 mkdir -p target dist
 stage=$(mktemp -d "$PWD/target/dmg.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-name="Kanata-GUI-$version-arm64-local.dmg"
+case "$*" in
+    '') kind=local ;;
+    --adhoc) kind=adhoc; export SIGN_IDENTITY=- ;;
+    *) echo 'Usage: bash macos/dmg.sh [--adhoc]' >&2; exit 1 ;;
+esac
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+name="Kanata-GUI-$version-arm64-$kind.dmg"
 if [[ -e dist/$name || -L dist/$name || -e dist/$name.sha256 || -L dist/$name.sha256 ]]; then
     echo "Move the existing disk image and checksum before rebuilding." >&2
     exit 1
