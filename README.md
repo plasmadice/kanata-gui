@@ -2,6 +2,8 @@
 
 Standalone Apple Silicon menu-bar manager. Rust handles service control, release verification, configuration, device selection and change detection; AppKit/SwiftUI draws the native UI. No Hammerspoon, Homebrew, web runtime or Python is needed to use the app. Requires macOS 14 or later on Apple Silicon. This is a local development build, not a notarized release.
 
+Kanata GUI is licensed under the [MIT License](LICENSE). Kanata and the Karabiner virtual keyboard driver are separate projects with their own licenses.
+
 ## Install, update or roll back
 
 Open the versioned DMG, drag **Kanata GUI** to **Applications**, eject the image and open the installed app. Finder, Spotlight and launchers open this same app. Opening it a second time shows Settings. No launcher app is created. The small privileged controller remains separate under `/Library/KanataGUI` so that routine pause/resume doesn't need another password. The optional driver has its own vendor-managed components.
