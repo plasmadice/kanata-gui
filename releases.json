@@ -1,0 +1,81 @@
+{
+  "engines": [
+    {
+      "tag": "1.13.0-prerelease-1",
+      "archive": "f7b48a4e957d0127c9b306d573e35759fbbe47a46e9aecf71d5466631a885838",
+      "protocol": 7,
+      "sha": "9847d7d21209a40330905335833f20ec02b16af08253b8eda8f692550faeb35b",
+      "version": "1.13.0-prerelease-2",
+      "cmd_sha": "6c950b702e173aa166d302bb5955ad042e0bdeac563896b280696a1c7a779c47"
+    },
+    {
+      "tag": "1.12.1-prerelease-1",
+      "archive": "f78b9a44f12dc8583f9720d5ca0c618486cca5905ede62140be893f35e4363a5",
+      "protocol": 5,
+      "sha": "68e80e6093ff09d74e8761d2335d69406869ed45a54685894941ab689d8784ce",
+      "version": "1.12.1-prerelease-1",
+      "cmd_sha": "4b1bb1fcb786eef0451b21305ab2c82932a7b2cdb41735d839c3966760e345e7"
+    },
+    {
+      "tag": "1.12.0",
+      "archive": "839769d189911b5881e11550eaa2039705213fb725865d088f5a2e3a6c10de32",
+      "protocol": 5,
+      "sha": "ca1f6c52c66f1486e21eb31eb0aa4e0d5248239ff3eea887ecb7ebb80caa133b",
+      "version": "1.12.0",
+      "cmd_sha": "a618374cdc314b009cfb200e23e275ea7a763a5c32261bcc03dab775c5246bc4"
+    },
+    {
+      "tag": "1.12.0-prerelease-2",
+      "archive": "628efeee09152b6a61fe761bc8224adfc4471c5f185cd713a9d836960706462d",
+      "protocol": 5,
+      "sha": "373a05439e06f4df716863448ed2c2ffbac38528a21d9cda80689039a2c0c407",
+      "version": "1.12.0-prerelease-2",
+      "cmd_sha": "c2b182888482e3ebfabab248e903f0fc442cdfc2054d21ff1be6dc76cce10cde"
+    },
+    {
+      "tag": "1.12.0-prerelease-1",
+      "archive": "f2f7a9f973b0065fc4de178dc0b99a626b298cc6bab6d668d9c7518089724f53",
+      "protocol": 5,
+      "sha": "0daed2708373d051e94c5e083dee6238b1931cc2e9968affccf6f7752e4e4120",
+      "version": "1.12.0",
+      "cmd_sha": "6e6a9e8d3f0d5291a6ce3d207bce3e03b2b95e2e711bf9ce59e7f6368227013f"
+    }
+  ],
+  "drivers": [
+    {
+      "version": "9.0.0",
+      "sha": "854caad5ccd5bbcd06614bb7421b2202f328816cc3a14cb0a7fbb80c680fcc24",
+      "protocol": 7
+    },
+    {
+      "version": "8.9.0",
+      "sha": "bf2416f20094346fc5400a9b82a595ca857aa51d683ceed386f1c91b47663df8",
+      "protocol": 7
+    },
+    {
+      "version": "8.8.0",
+      "sha": "2b6e323bf690fde05b24ca2648536916a274d01496e3826dc8b050b63f8b9842",
+      "protocol": 7
+    },
+    {
+      "version": "8.7.0",
+      "sha": "3364294fca2629d4d8968bbc434537f4093b8ba620a211ec192b3d2e71e42dfb",
+      "protocol": 7
+    },
+    {
+      "version": "8.6.0",
+      "sha": "ff8c7fdc5e25387c7805fc7509a0fa9cf98f69ba582704f717fddcae47424387",
+      "protocol": 7
+    },
+    {
+      "version": "8.0.0",
+      "protocol": 7,
+      "sha": "0d412ea49613b70a981d816461dc3019b84a9659fde0a156939697283a61a7ac"
+    },
+    {
+      "version": "6.2.0",
+      "protocol": 5,
+      "sha": "9e8c46239f0748161241e42444857901224e5c82f5b58a1731df4c70bf0736a8"
+    }
+  ]
+}
