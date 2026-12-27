@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(dir=base / 'target') as work:
  let dir=std::env::current_dir()?.join("state");fs::create_dir(&dir)?;
  let f=dir.join("layout.kbd");let src="(defcfg macos-dev-names-exclude (\"Absent Board\"))\n(defsrc a)\n(deflayer base b)\n";fs::write(&f,src)?;
  let mut m=Manager::load(dir)?;m.p.config=f.display().to_string();m.p.watch=false;
+ m.choose("1.12.0")?;
  m.dispatch("refresh","")?;assert!(!m.running);
  m.dispatch("resume","")?;assert!(m.running);assert_eq!(m.notice,"Kanata is running.");
  let extra=m.dir.parent().unwrap().join("alternative.kbd");fs::write(&extra,src)?;
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=base / 'target') as work:
  m.dispatch("engine","1.12.0")?;
  assert!(m.pending_change.is_none() && m.running);
  for (action,v,tag,d,kind) in [("engine","1.13.0-prerelease-1","1.13.0-prerelease-1","9.0.0","Standard"),
-     ("driver","8.9.0","1.13.0-prerelease-1","8.9.0","Standard"),
+     ("driver","8.9.0","1.13.0","8.9.0","Standard"),
      ("variant","cmd_allowed","1.12.0","6.2.0","cmd_allowed")] {
     m.dispatch(action,v)?;
     let c=m.pending_change.as_ref().unwrap();

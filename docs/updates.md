@@ -1,0 +1,47 @@
+# Components and updates
+
+## Choose compatible components
+
+Do not install alongside another manager or a shared Karabiner setup. In **General → Kanata Components**, choose **Install…** for a fresh Standard installation. Setup verifies pinned downloads and asks for administrator approval. It does not start remapping. [Check the extension and permissions](troubleshooting.md) before resuming.
+
+**General → Kanata Components** lets you pick either Kanata or the standalone DriverKit release first. The GUI keeps a compatible partner or selects the first matching release in [releases.json](../releases.json). Changing the release, binary or driver previews the complete compatible selection. Cancel leaves the preferences and remapping unchanged. Confirming pauses remapping first and keeps it paused until Resume. If setup is needed, the app downloads and verifies missing files and requests administrator approval. The command variant still needs separate profile review. If setup fails or approval is canceled after pausing, check the Installed labels before resuming.
+
+New installations recommend stable Kanata 1.13.0 with driver 9.0.0 (protocol 7). The [tagged macOS guide](https://github.com/jtroo/kanata/blob/v1.13.0/docs/setup-macos.md) requires the newer driver protocol, not the legacy 6.2.0 pairing. Saved choices are preserved. The five most recent releases in each list are in publication order, including previews. A selected older compatible driver is shown separately. Preview tag 1.13.0-prerelease-1 reports 1.13.0-prerelease-2. The catalog is pinned at build time. Sources: [Kanata](https://github.com/jtroo/kanata/releases) and [VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases).
+
+## Local files
+
+**General → Kanata Components** → **Kanata binary** controls the installed executable, not just validation. Standard is the default. The confirmation shows every matched component, including any automatic release or driver changes. **Load local file…** ends each release menu. After the experimental-use warning, select a regular Apple Silicon engine or an official release ZIP from the Kanata menu, or a driver `.pkg` from the driver menu (up to 64 MiB). A catalog match caches the verified file and offers the same confirmation before switching. Raw executables select their own variant; ZIPs keep the existing variant. Unlisted files receive static checks only. Never use drivers from untrusted sources.
+
+## Command-enabled profiles
+
+**cmd_allowed** is optional. With [danger-enable-cmd yes](https://github.com/jtroo/kanata/blob/v1.13.0-prerelease-1/docs/config.adoc#danger-enable-cmd), commands in this profile can run **as root**. Do not approve writable scripts, command paths, or untrusted inputs. The app never edits your config to enable commands. Pause and choose **Review & Install…** to inspect the rendered profile, authorize installation, then check permissions and Resume. Only self-contained configurations are supported in this mode. A conservative include guard may also reject mentions in comments.
+
+After pausing, setup verifies the selected binary and the reviewed profile hash before replacing services. The command-enabled job uses a root-owned `approved.kbd` instead of the mutable runtime file. Automatic file reload is disabled for this variant. Config or device changes require **Review Profile…** and approval; unchanged pause/resume does not. Switching back to Standard removes the protected copy. Check engine permissions after changing binaries.
+
+## Check for Kanata updates
+
+**General → Kanata Components → Check for Kanata updates** is on by default. Turn it off to stop checks and dismiss update alerts. The setting persists across launches. Turning it back on starts a fresh check on the next polling cycle.
+
+For a verified Kanata installation, the GUI checks [official Kanata releases](https://github.com/jtroo/kanata/releases) in the background at launch and every six hours, retrying after 15 minutes on failure. It compares the installed release tag, not the picker selection, with the highest stable version. The check sends no config or installed version to GitHub. Discovery does not install anything or change the pinned catalog.
+
+Use **Check for Updates** under **Kanata engine** to check now. When checks find a newer stable release, **Update...** appears in both the app menu and the menu bar icon’s menu. The icon also shows a red dot, and the Dock shows a badge. Selecting the notification or either menu item opens **General → Kanata Components**. **Ignore This Version** hides that offer across launches. Expand **Ignored Versions** and choose **Reset Ignored Versions** to restore offers without repeating an already delivered alert.
+
+If a check finds newer prereleases, **Prereleases** lists links to their GitHub release notes, even when there’s no stable update. Opening a link doesn’t select, download or install a version. Prereleases never trigger update alerts.
+
+## Test and install an engine update
+
+In **General → Kanata Components**, open **Changelog**, choose **Download**, then **Test Config**. Downloading never starts installation.
+
+Download verifies the official Apple Silicon ZIP against the embedded SHA-256 and any GitHub digest, then checks the selected executable’s hash and version. Releases without catalog pins require a newer Kanata GUI. Test Config uses the staged engine’s `--check` as the current user on the selected file and a temporary runtime copy with device overrides. It does not start a second remapper. The result is separate from the installed engine’s status. Neither step changes the driver, active engine, runtime config or selection.
+
+Installing is a separate confirmation for an existing managed installation. Keep the installed variant selected. For cmd_allowed, pause and review the unchanged approved profile; approve any edits in Kanata Components first. Installation checks the selected config again, prepares both driver packages if a protocol change is needed, pauses remapping and asks for administrator approval.
+
+The update keeps the existing jobs and helper, replaces the engine by same-volume rename and attempts to restore the previous engine on installation failure. If driver installation has started, recovery also attempts to reinstall the verified prior package. macOS can require renewed driver or privacy approval. If rollback fails, keep the staging directory named in the error. Check Kanata Components before resuming, especially if recovery reports an error.
+
+## Update or roll back the GUI
+
+Kanata GUI updates are manual. Use **General → Kanata GUI → Latest Release** or **All Versions** to get a stable DMG from [GitHub Releases](https://github.com/plasmadice/kanata-gui/releases). Keep the last working DMG. Quit the GUI, replace the existing app in Applications with the newer or older version, then reopen it. Don't offboard: that removes managed components and preferences. Switching GUI versions doesn't install or downgrade Kanata or a driver. Older single-config versions see only the selected file. Updating again restores the saved list. Consult release notes for compatibility before rolling back. Version 0.4.0 is the first public release; there is no earlier public DMG.
+
+Migrating from a development checkout? Quit first. Retire only your old forwarding app in `~/Applications` (bundle ID `dev.kanata-gui.launcher`) and keep the previous manager outside search paths for recovery. Verify your login item and optional GUI Accessibility grant after moving. Never remove an unrelated application just because its display name matches.
+
+[Documentation index](README.md)

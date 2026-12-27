@@ -61,7 +61,7 @@ pub fn sha(p: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     Ok(format!("{:x}", Sha256::digest(fs::read(p)?)))
 }
-fn download(url: &str, dest: &Path, hash: &str) -> Result<()> {
+pub(super) fn download(url: &str, dest: &Path, hash: &str) -> Result<()> {
     if sha(dest).is_ok_and(|s| s == hash) {
         return Ok(());
     }
@@ -78,41 +78,60 @@ fn download(url: &str, dest: &Path, hash: &str) -> Result<()> {
     fs::rename(temp, dest)?;
     Ok(())
 }
+impl Engine {
+    pub(super) fn hash(&self, cmd: bool) -> &str {
+        if cmd {
+            &self.cmd_sha
+        } else {
+            &self.sha
+        }
+    }
+    pub(super) fn url(&self) -> String {
+        format!(
+            "https://github.com/jtroo/kanata/releases/download/v{}/macos-binaries-arm64.zip",
+            self.tag
+        )
+    }
+}
 fn engine_file(dir: &Path, e: &Engine, cmd: bool) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
-    let hash = if cmd { &e.cmd_sha } else { &e.sha };
+    let hash = e.hash(cmd);
     let engine = dir.join(if cmd { "check.new" } else { "engine.new" });
     let cached = dir.join(format!("{hash}.bin"));
     let bytes = if cached.try_exists()? {
         fs::read(cached)?
     } else {
         let zip = dir.join(format!("{}.zip", e.archive));
-        download(
-            &format!(
-                "https://github.com/jtroo/kanata/releases/download/v{}/macos-binaries-arm64.zip",
-                e.tag
-            ),
-            &zip,
-            &e.archive,
-        )?;
-        let out = Command::new("/usr/bin/unzip")
-            .arg("-p")
-            .arg(zip)
-            .arg(if cmd {
-                "kanata_macos_cmd_allowed_arm64"
-            } else {
-                "kanata_macos_arm64"
-            })
-            .output()?;
-        ensure!(out.status.success(), "Expected arm64 engine missing");
-        out.stdout
+        download(&e.url(), &zip, &e.archive)?;
+        unpack(&zip, cmd)?
     };
+    write_engine(engine, e, cmd, &bytes)
+}
+pub(super) fn unpack(zip: &Path, cmd: bool) -> Result<Vec<u8>> {
+    let out = Command::new("/usr/bin/unzip")
+        .arg("-p")
+        .arg(zip)
+        .arg(if cmd {
+            "kanata_macos_cmd_allowed_arm64"
+        } else {
+            "kanata_macos_arm64"
+        })
+        .output()?;
+    ensure!(out.status.success(), "Expected arm64 engine missing");
+    Ok(out.stdout)
+}
+pub(super) fn write_engine(
+    engine: PathBuf,
+    e: &Engine,
+    cmd: bool,
+    bytes: &[u8],
+) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
     ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == *hash,
+        format!("{:x}", Sha256::digest(bytes)) == e.hash(cmd),
         "Unexpected Kanata executable"
     );
-    atomic(&engine, &bytes)?;
+    atomic(&engine, bytes)?;
     fs::set_permissions(&engine, fs::Permissions::from_mode(0o700))?;
     let banner = Command::new(&engine).arg("--version").output()?;
     ensure!(
@@ -141,7 +160,7 @@ pub(super) fn approved(p: &Prefs, expected: &str) -> Result<String> {
     let (text, digest) = review(p)?;
     ensure!(
         digest == expected,
-        "The command profile changed. Pause and approve it again in Components."
+        "The command profile changed. Pause and approve it again in Kanata Components."
     );
     Ok(text)
 }
@@ -219,11 +238,41 @@ impl Manager {
 
 pub fn prepare(dir: &Path, e: &Engine, d: &Driver, cmd: bool) -> Result<(PathBuf, PathBuf)> {
     let engine = engine_file(dir, e, cmd)?;
+    Ok((engine, driver_file(dir, d)?))
+}
+fn driver_file(dir: &Path, d: &Driver) -> Result<PathBuf> {
     let pkg = dir.join(format!("{}.pkg", d.sha));
     download(&format!("https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases/download/v{0}/Karabiner-DriverKit-VirtualHIDDevice-{0}.pkg",d.version),&pkg,&d.sha)?;
-    Ok((engine, pkg))
+    Ok(pkg)
 }
-fn admin(script: &str) -> Result<()> {
+
+pub(super) fn update_script(
+    dir: &Path,
+    old: &Prefs,
+    target: &Prefs,
+    approval: &str,
+) -> Result<String> {
+    let (previous, old_driver) = pair(&old.engine, &old.driver)?;
+    let (engine, driver) = pair(&target.engine, &target.driver)?;
+    let header = prelude(unsafe { libc::getuid() })?;
+    let mut packages = String::new();
+    if old_driver.version != driver.version {
+        let pkg = driver_file(dir, driver).context("Could not verify the new driver package")?;
+        let backup = driver_file(dir, old_driver)
+            .context("Could not prepare the current driver for recovery. Nothing installed.")?;
+        packages = format!(
+            "pkg={}\noldpkg={}\ndhash={}\noldhash_driver={}",
+            q(&pkg.to_string_lossy()),
+            q(&backup.to_string_lossy()),
+            q(&driver.sha),
+            q(&old_driver.sha)
+        );
+    }
+    Ok(format!("{header}\n{packages}\nengine={}\nehash={}\noldhash={}\nversion={}\noldversion={}\nphash={}\n{}",
+        q(&dir.join("update.new").to_string_lossy()), q(engine.hash(target.cmd_allowed)), q(previous.hash(old.cmd_allowed)),
+        q(&driver.version), q(&old_driver.version), q(approval), include_str!("../macos/update.sh")))
+}
+pub(super) fn admin(script: &str) -> Result<()> {
     let o = Command::new("/usr/bin/osascript")
         .args([
             "-e",
@@ -352,7 +401,7 @@ mod tests {
 #[ignore = "Requires approved pinned assets in target/fixture; no elevation"]
 fn staged_assets() -> Result<()> {
     let dir = std::env::current_dir()?.join("target/fixture");
-    let (e, d) = pair("1.13.0-prerelease-1", "9.0.0")?;
+    let (e, d) = pair("1.13.0", "9.0.0")?;
     std::fs::copy(
         dir.join("engine.zip"),
         dir.join(format!("{}.zip", e.archive)),
@@ -444,11 +493,11 @@ fn local_components() -> Result<()> {
     assert_eq!(m.p.engine, "1.12.0");
     let proposed = m.pending_change.take().unwrap();
     assert_eq!(proposed.driver, "9.0.0");
-    assert_eq!(proposed.engine, "1.13.0-prerelease-1");
+    assert_eq!(proposed.engine, "1.13.0");
     assert!(m.load_component(&pkg, false).is_err());
     m.load_component(&pkg, true)?;
     assert_eq!(m.p.driver, "9.0.0");
-    assert_eq!(m.p.engine, "1.13.0-prerelease-1");
+    assert_eq!(m.p.engine, "1.13.0");
     let (latest, driver) = pair(&m.p.engine, &m.p.driver)?;
     assert_eq!(sha(&dir.join(format!("{}.pkg", driver.sha)))?, driver.sha);
     m.load_component(&fixtures.join("kanata"), false)?;
