@@ -80,6 +80,10 @@ esac
     Path('private').mkdir()
     Path('private/settings.json').write_text(json.dumps(dict(engine='1.12.0', driver='6.2.0')))
     app = 'macos/App.swift'
+    edit(app, 'let guiUpdater = GUIUpdater()', None,
+         'let guiUpdater = GUIUpdater(installed: "0.9.9", lookup: { _ in nil })')
+    # Drive presentation-only phases without downloading, replacing or launching an app.
+    edit('macos/GUIUpdater.swift', 'private(set) var phase:', None, 'var phase:')
     edit(app, '@main @MainActor', None, '@MainActor')
     edit(app, '    private lazy var item =', '\n', '    private let item = MenuSink()')
     edit(app, '    private let notificationCenter =', '\n', '    private let notificationCenter: Alerts? = Alerts()')
@@ -87,6 +91,7 @@ esac
     edit(app, '    @objc private func showSettings() {', '\n    }', '    @objc private func showSettings() {')
     with Path(app).open('a') as f:
         f.write(r'''
+import Vision
 private final class MenuSink { var button: NSButton?; var menu: NSMenu? }
 @MainActor private final class Alerts {
     weak var delegate: UNUserNotificationCenterDelegate?
@@ -151,7 +156,8 @@ private extension Agent {
         case "initial":
             check("available", previews: 1); wait { exists("delivered") }
             precondition(alerts.titles == ["Kanata 1.13.0 is available"] && count() == before + 1)
-            let host = NSHostingView(rootView: SettingsView(agent: self))
+            let host = NSHostingView(rootView: SettingsView(agent: self)
+                .environment(\.openURL, OpenURLAction { _ in .discarded }))
             let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 550, height: 440),
                                  styleMask: [.titled], backing: .buffered, defer: false)
             panel.contentView = host
@@ -167,6 +173,49 @@ private extension Agent {
             guard labels == ["General", "Devices", "Logs", "Offboarding"] else {
                 print("FAIL: unexpected Settings tabs", labels); exit(1)
             }
+            let form = descendants(host).compactMap { $0 as? NSScrollView }.first!
+            let document = form.documentView!
+            func verifyGUI(_ strings: String...) throws {
+                render()
+                document.scrollToVisible(NSRect(x: 0, y: document.bounds.maxY - 1, width: 1, height: 1))
+                render()
+                let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: image)
+                let request = VNRecognizeTextRequest()
+                try VNImageRequestHandler(cgImage: image.cgImage!).perform([request])
+                let text = request.results!.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                guard strings.allSatisfy({ text.localizedCaseInsensitiveContains($0) }) else {
+                    print("FAIL: GUI presentation", strings, text); exit(1)
+                }
+            }
+            precondition(guiUpdater.phase == .idle)
+            try verifyGUI("0.9.9", "Check for Updates")
+            guiUpdater.phase = .checking
+            try verifyGUI("Checking for Kanata GUI updates")
+            guiUpdater.phase = .idle
+            guiUpdater.check()
+            render()
+            guard guiUpdater.phase == .current else { print("FAIL: GUI check", guiUpdater.phase); exit(1) }
+            try verifyGUI("up to date")
+            guiUpdater.phase = .available("0.10.0")
+            try verifyGUI("0.10.0", "Download and Install")
+            for phase in [GUIUpdater.Phase.downloading, .installing] {
+                guiUpdater.phase = phase
+                try verifyGUI(phase == .downloading ? "Downloading and verifying" : "Installing Kanata GUI")
+                precondition(applicationShouldTerminate(NSApp) == .terminateCancel)
+                send("installKanata")
+                precondition(progress == nil && pending == 0 && !failure.isEmpty)
+                dismissMessage()
+            }
+            guiUpdater.phase = .failed("Offline")
+            try verifyGUI("Offline", "Try Again")
+            guiUpdater.phase = .relaunchRequired("0.10.0")
+            try verifyGUI("Installed: 0.10.0", "Relaunch Kanata GUI")
+            guiUpdater.phase = .idle
+            render()
+            print("PASS: General GUI versions, check, install offer, operation guards, failure and relaunch")
+            document.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
+            render()
             tab = "Offboarding"
             render()
             showUpdates()
