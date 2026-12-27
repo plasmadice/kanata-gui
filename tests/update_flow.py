@@ -238,7 +238,7 @@ private extension Agent {
 ''')
     subprocess.run(['cargo', 'build', '--offline', '--locked', '--lib', '--quiet'], check=True,
                    env=dict(os.environ, CARGO_TARGET_DIR=str(Path.cwd()/'target'), RUSTFLAGS='-A dead_code -A unused_imports'))
-    subprocess.run('xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -warnings-as-errors -target arm64-apple-macosx14.0 -import-objc-header macos/Bridge.h macos/App.swift macos/KanataUpdates.swift macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift target/debug/libkanata_gui.a -o probe'.split(), check=True)
+    subprocess.run('xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -warnings-as-errors -target arm64-apple-macosx14.0 -import-objc-header macos/Bridge.h macos/App.swift macos/GUIUpdater.swift macos/GUIInstaller.swift macos/KanataUpdates.swift macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift target/debug/libkanata_gui.a -o probe'.split(), check=True)
     suite = 'dev.kanata-gui.qa.' + str(uuid.uuid4())
     try:
         for phase in ['initial', 'restart', 'disabled', 'enabled']:

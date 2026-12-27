@@ -27,7 +27,7 @@ codesign -f --sign "$identity" --options runtime --identifier dev.kanata-gui.con
 KG_CONTROL_SHA=$(shasum -a 256 "$bin/kg-control" | cut -d ' ' -f1)
 export KG_CONTROL_SHA
 cargo build --locked --release --lib
-xcrun swiftc -file-prefix-map "$HOME=/build" -swift-version 5 -parse-as-library -Osize -target arm64-apple-macosx14.0 -import-objc-header macos/Bridge.h macos/App.swift macos/KanataUpdates.swift macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift target/release/libkanata_gui.a -o "$bin/KanataGUI"
+xcrun swiftc -file-prefix-map "$HOME=/build" -swift-version 5 -parse-as-library -Osize -target arm64-apple-macosx14.0 -import-objc-header macos/Bridge.h macos/App.swift macos/GUIUpdater.swift macos/GUIInstaller.swift macos/KanataUpdates.swift macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift target/release/libkanata_gui.a -o "$bin/KanataGUI"
 xcrun strip -S "$bin/KanataGUI"
 codesign -f --sign "$identity" --options runtime "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

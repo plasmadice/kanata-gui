@@ -2,6 +2,10 @@
 
 Target: `plasmadice/kanata-gui`, stable tags `vMAJOR.MINOR.PATCH` only. No nightly builds, auto-publishing or automatic installation. Retain older DMGs and checksums for manual recovery. Use the ad-hoc process until Developer ID distribution is available. Never upload a `-local` build.
 
+## In-app GUI updates
+
+Follow the [GUI update contract](docs/gui-updater.md) before publishing. A new in-app install requires an **immutable** stable GitHub release with the final ad-hoc DMG uploaded before publication. Keep the existing SHA-256 sidecar. No automatic publishing.
+
 ## Local qualification
 
 Use an Apple Silicon test Mac with a logged-in test account. Set `PREVIOUS` to the absolute path of a **trusted** previous `Kanata GUI.app` outside the build folder. Use the genuine last stable artifact when available. Installer and driver tests require a separate disposable machine.
@@ -16,6 +20,9 @@ python3 tests/permission_pause.py
 python3 tests/update.py
 xcrun swiftc -swift-version 5 -parse-as-library -warnings-as-errors macos/KanataUpdates.swift tests/Updates.swift -o target/update-tests
 target/update-tests
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -warnings-as-errors macos/GUIUpdater.swift macos/GUIInstaller.swift tests/GUIUpdaterTests.swift -o target/gui-tests
+target/gui-tests
+python3 tests/gui_install.py
 for test in Configs PrivacyChecks Onboarding; do
   xcrun swiftc -swift-version 5 -parse-as-library -warnings-as-errors macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift "tests/$test.swift" -o "target/$test"
   "target/$test" "$PREVIOUS"

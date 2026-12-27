@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     probe.write_text(src)
     exe = root / 'TabProbe'
     subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-swift-version', '5', '-parse-as-library', probe,
-                    *[Path('macos') / (name + '.swift') for name in ('KanataUpdates', 'IconSelection', 'OnboardingTools', 'Privacy')], '-o', exe], check=True)
+                    *[Path('macos') / (name + '.swift') for name in ('GUIUpdater', 'GUIInstaller', 'KanataUpdates', 'IconSelection', 'OnboardingTools', 'Privacy')], '-o', exe], check=True)
     policy = f'''(version 1)(allow default)(deny network-outbound)
         (deny file-read* file-write* (subpath "{Path.home()}/.config")
         (subpath "{Path.home()}/Library/Application Support/Kanata GUI"))'''
