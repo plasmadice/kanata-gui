@@ -95,7 +95,11 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     @Published var revealEngineUpdates = false
     private let guide = PermissionPanel()
     private let permissionWatch = PermissionWatch()
-    func applicationWillTerminate(_ notification: Notification) { permissionWatch.stop() }
+    let guiUpdater = GUIUpdater()
+    func applicationWillTerminate(_ notification: Notification) {
+        permissionWatch.stop()
+        guiUpdater.applicationWillTerminate()
+    }
     private var menuIcon: NSImage?
     private let updateItem = NSMenuItem(title: "Update...", action: #selector(showUpdates), keyEquivalent: "")
     @Published var updates = UpdatePreferences() {
@@ -206,7 +210,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     @objc private func wake(_ notification: Notification) { send("wake") }
     @objc private func quit() { if progress == nil { NSApp.terminate(nil) } }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard progress == nil, !quitting else { return .terminateCancel }
+        guard progress == nil, !quitting, guiUpdater.phase != .installing,
+              guiUpdater.phase != .downloading else { return .terminateCancel }
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: "stopOnQuit") else { return .terminateNow }
         quitting = true
@@ -391,6 +396,11 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
 
     func send(_ action: String, _ value: String = "") {
         guard !quitting || action == "permissionLoss" else { return }
+        if guiUpdater.busy || guiUpdater.backup != nil,
+           ["applyComponents", "install", "installKanata", "downloadKanata", "offboard"].contains(action) {
+            failure = "Finish updating Kanata GUI before changing components."
+            return
+        }
         // Tab reads, like onboarding, must not spin/disable the whole form or
         // dismiss feedback. Explicit Refresh still uses the normal busy state.
         let tabRead = value == "tab" && (action == "refresh" || action == "logs")
@@ -644,6 +654,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
 
 private struct SettingsView: View {
     @ObservedObject var agent: Agent
+    @ObservedObject private var gui: GUIUpdater
+
+    init(agent: Agent) {
+        self.agent = agent
+        self.gui = agent.guiUpdater
+    }
+
+    private var componentsLocked: Bool { gui.busy || gui.backup != nil }
     @State private var confirmCapture = false
     @State private var login = SMAppService.mainApp.status
     @State private var loginError = ""
@@ -684,7 +702,7 @@ private struct SettingsView: View {
                         switch agent.tab {
                         case "Devices": devices(state)
                         case "Logs": logs(state)
-                        case "Offboarding": offboarding
+                        case "Offboarding": offboarding.disabled(componentsLocked)
                         default: onboarding(state)
                         }
                     }
@@ -925,6 +943,7 @@ private struct SettingsView: View {
                 }
             }
         }
+        .disabled(componentsLocked)
         Section {
             if s.running {
                 HStack {
@@ -1062,16 +1081,58 @@ private struct SettingsView: View {
         Binding(get: { value }, set: { agent.send(action, String(describing: $0)) })
     }
 
+    private var installedGUIVersion: String {
+        if case .relaunchRequired(let version) = gui.phase { return version }
+        return gui.installed
+    }
+
     private var aboutGUI: some View {
-        Section("Kanata GUI") {
-            HStack {
-                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")")
-                Spacer()
-                Link("Latest Release", destination: URL(string: "https://github.com/plasmadice/kanata-gui/releases/latest")!)
-                Link("All Versions", destination: URL(string: "https://github.com/plasmadice/kanata-gui/releases")!)
+        Section("Application") {
+            component("Kanata GUI", installed: installedGUIVersion) {
+                VStack(alignment: .leading, spacing: 8) {
+                    guiStatus.font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("guiUpdateStatus")
+                    HStack {
+                        guiAction.accessibilityIdentifier("guiUpdateAction")
+                        Spacer()
+                        Link("All Versions", destination: URL(string: "https://github.com/plasmadice/kanata-gui/releases")!)
+                    }
+                }
             }
-            Text("To update or roll back, quit Kanata GUI and replace the app in Applications with the version you want. Your configs stay in place.")
-                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var guiStatus: some View {
+        switch gui.phase {
+        case .idle: Text("Checks for stable app releases only. The Kanata engine and driver are separate.").foregroundStyle(.secondary)
+        case .checking: Text("Checking for Kanata GUI updates…")
+        case .current: Text("Kanata GUI is up to date.")
+        case .available(let version): Text("Kanata GUI \(version) is available.")
+        case .downloading: Text("Downloading and verifying Kanata GUI…")
+        case .installing: Text("Installing Kanata GUI… Keep the app open.")
+        case .relaunchRequired:
+            Text("Still running \(gui.installed). Relaunch to use the new version.")
+            if let backup = gui.backup {
+                Text("Previous app: \(backup.path)").foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        case .failed(let message):
+            Text("Kanata GUI update failed: \(message)").foregroundStyle(.red).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder private var guiAction: some View {
+        switch gui.phase {
+        case .available(let version):
+            Button("Download and Install…") { gui.install() }
+                .accessibilityLabel("Download and Install Kanata GUI \(version)")
+        case .relaunchRequired:
+            Button("Relaunch Kanata GUI") { gui.relaunch() }
+        case .checking, .downloading, .installing:
+            ProgressView().controlSize(.small).accessibilityLabel("Kanata GUI update in progress")
+        case .failed:
+            Button("Try Again") { gui.check() }.accessibilityLabel("Try Again to Check for Kanata GUI Updates")
+        case .idle, .current:
+            Button("Check for Updates") { gui.check() }.accessibilityLabel("Check for Updates to Kanata GUI")
         }
     }
 
