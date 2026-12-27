@@ -1,6 +1,14 @@
 {
   "engines": [
     {
+      "tag": "1.13.0",
+      "archive": "8bbf344c05708d2df5d3eb06d9a03758b92e56b97afeb24c3622da8870039407",
+      "protocol": 7,
+      "sha": "b4c1ee6cd5144861819a10612d044f9d0c6c0d95d0d0f9a8c72c98632a66f9a3",
+      "version": "1.13.0",
+      "cmd_sha": "72bb589ae45937fd13924388f42a3c02e142d7d11468635a74557f39defdd76a"
+    },
+    {
       "tag": "1.13.0-prerelease-1",
       "archive": "f7b48a4e957d0127c9b306d573e35759fbbe47a46e9aecf71d5466631a885838",
       "protocol": 7,

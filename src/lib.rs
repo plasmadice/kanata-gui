@@ -41,6 +41,28 @@ fn pair(tag: &str, ver: &str) -> Result<(&'static Engine, &'static Driver)> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn paused_background_keeps_monitoring_without_reprobing_components() {
+        use super::*;
+        let mut m = Manager {
+            initialized: true,
+            ..Default::default()
+        };
+        m.p.paused = true;
+        assert!(m.quiet_tick("tick", "background"));
+        for (a, v) in [("tick", ""), ("tick", "onboarding"), ("wake", "background")] {
+            assert!(!m.quiet_tick(a, v));
+        }
+        m.running = true;
+        assert!(!m.quiet_tick("tick", "background"));
+        m.running = false;
+        m.wanted = true;
+        assert!(!m.quiet_tick("tick", "background"));
+        m.wanted = false;
+        m.p.paused = false;
+        assert!(!m.quiet_tick("tick", "background"));
+    }
+
+    #[test]
     fn compatibility() {
         assert!(super::pair("1.12.0", "9.0.0").is_err());
         assert!(super::pair("1.12.0", "6.2.0").is_ok());
@@ -48,6 +70,8 @@ mod tests {
 }
 mod diagnostics;
 mod install;
+mod staged;
+mod updates;
 mod watch;
 mod writeback;
 fn atomic(p: &std::path::Path, data: &[u8]) -> Result<()> {
@@ -93,6 +117,7 @@ struct Prefs {
     driver: String,
     config: String,
     interval: u64,
+    update_checks: bool,
     watch: bool,
     reload: bool,
     auto_start: bool,
@@ -122,6 +147,7 @@ impl Default for Prefs {
                 .clone(),
             config: String::new(),
             interval: 5,
+            update_checks: true,
             watch: true,
             reload: false,
             auto_start: false,
@@ -155,6 +181,7 @@ struct ComponentChange {
 }
 #[derive(Default)]
 struct Manager {
+    updates: updates::Check,
     pending_change: Option<ComponentChange>,
     history_check: PrivacyCheck,
     driver_install: String,
@@ -182,11 +209,13 @@ struct Manager {
     monitor: watch::Monitor,
     last: Option<Instant>,
     last_health: Option<Instant>,
+    hid_cache: Option<(Instant, std::collections::BTreeSet<String>)>,
     fingerprint: String,
     identity: Option<(u64, i64)>,
     initialized: bool,
     history: std::collections::VecDeque<String>,
     report: String,
+    staged: Option<staged::Candidate>,
 }
 fn request(mut socket: UnixStream, verb: u8) -> Result<bool> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -220,7 +249,7 @@ fn editor_flags(path: &Path) -> &'static [&'static str] {
 fn open_config(path: &str) -> Result<()> {
     ensure!(
         Path::new(path).is_absolute() && Path::new(path).is_file(),
-        "The selected file is missing. Choose a configuration in Onboarding."
+        "The selected file is missing. Choose a configuration in General."
     );
     for &flag in editor_flags(Path::new(path)) {
         if Command::new("/usr/bin/open")
@@ -505,7 +534,7 @@ impl Manager {
         self.notice = if !c.setup {
             "Selected the installed components. Choose Resume when ready."
         } else if self.p.cmd_allowed && self.p.config.is_empty() {
-            "Select a config, then choose Review & Install in Components."
+            "Select a config, then choose Review & Install in Kanata Components."
         } else {
             "Remapping is paused. Setup is pending."
         }
@@ -569,19 +598,31 @@ impl Manager {
         let p = &self.p;
         let c = &self.history_check;
         let current = self.matches() && self.identity.is_some() && c.component == self.component();
-        json!({"lastCheck":c,"checkCurrent":current,"privacyReady":current && self.live_privacy & (128|48|15) == (128|48|5),
+        json!({"kanataUpdate":self.update_state(),
+        "lastCheck":c,"checkCurrent":current,"privacyReady":current && self.live_privacy & (128|48|15) == (128|48|5),
         "running":self.running,"installed":self.matches(),"helper":self.helper,"extension":self.ext,"driverHelper":self.vhid,
+   "kanataStage":self.staged.as_ref().filter(|s| s.variant == variant(p.cmd_allowed)),
    "accessAction":self.access_action,"lostGrant":p.lost_grant,"livePrivacy":self.live_privacy,"managerStale":self.permissions & 64 != 0,
    "input":bit(self.permissions),"access":bit(self.permissions>>2),"config":p.config,"valid":match self.valid{Some(true)=>"yes",Some(false)=>"no",None=>"unknown"},
    "logs":self.history.iter().rev().collect::<Vec<_>>(),"report":self.report,"capture":diagnostics::capture(),"error":self.error,"notice":self.notice,"engine":p.engine,"driver":p.driver,"variant":variant(p.cmd_allowed),"installedVariant":variant(self.installed_cmd),"installedEngine":self.installed_engine,"installedDriver":self.installed_driver,
    "recommended":recommended().tag,"engines":RELEASES.engines.iter().take(5).map(|e|&e.tag).collect::<Vec<_>>(),"drivers":RELEASES.drivers.iter().take(5).map(|d|&d.version).collect::<Vec<_>>(),
    "interval":p.interval,"watch":p.watch,"reload":p.reload,"autoStart":p.auto_start,"devices":self.devices,"selected":!p.config.is_empty(),"native":self.native,"listError":self.list_error,"saveToken":if self.valid==Some(true){self.save_token.as_str()}else{""}})
     }
+    fn quiet_tick(&self, action: &str, value: &str) -> bool {
+        action == "tick" && value == "background" && self.p.paused && !self.running && !self.wanted
+    }
     fn status(&mut self, force: bool) {
+        self.poll_status(force, false);
+    }
+    fn poll_status(&mut self, force: bool, quiet: bool) {
+        let current = control(b'?');
+        self.helper = current.is_ok();
+        self.running = current.unwrap_or(false);
+        let seconds = if quiet && !self.running { 60 } else { 12 };
         if force
             || self
                 .last_health
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(12))
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(seconds))
         {
             self.last_health = Some(Instant::now());
             let id = fs::metadata(BIN).ok().map(|m| (m.ino(), m.ctime()));
@@ -615,9 +656,6 @@ impl Manager {
                     s.lines().find_map(|l| l.trim().strip_prefix("state = ")) == Some("running")
                 });
         }
-        let current = control(b'?');
-        self.helper = current.is_ok();
-        self.running = current.unwrap_or(false);
     }
     fn observe(&mut self, bits: i32) {
         self.live_privacy = bits;
@@ -670,6 +708,9 @@ impl Manager {
         Ok(())
     }
     fn scan(&mut self, wake: bool, force: bool) -> Result<()> {
+        self.poll_scan(wake, force, false)
+    }
+    fn poll_scan(&mut self, wake: bool, force: bool, quiet: bool) -> Result<()> {
         let first = self.last.is_none();
         if !force
             && !wake
@@ -681,11 +722,27 @@ impl Manager {
             return Ok(());
         }
         self.last = Some(Instant::now());
-        let (ids, mut names) = watch::hid(&output(
-            "/usr/bin/hidutil",
-            &["list", "--ndjson", "--matching", "keyboard"],
-        )?)?;
-        let topology = self.monitor.changed(ids, true, wake);
+        // Without a controller or engine there's no hotplug restart to service.
+        // Keep checking config and includes at the user's interval regardless.
+        let cached = self.hid_cache.as_ref().filter(|(at, _)| {
+            quiet
+                && !self.helper
+                && self.installed_engine.is_empty()
+                && !first
+                && !wake
+                && !force
+                && at.elapsed() < Duration::from_secs(60)
+        });
+        let (topology, mut names) = if let Some((_, names)) = cached {
+            (false, names.clone())
+        } else {
+            let (ids, names) = watch::hid(&output(
+                "/usr/bin/hidutil",
+                &["list", "--ndjson", "--matching", "keyboard"],
+            )?)?;
+            self.hid_cache = Some((Instant::now(), names.clone()));
+            (self.monitor.changed(ids, true, wake), names)
+        };
         let changed = topology && self.p.watch && (self.running || self.wanted);
         if self.installed_engine.is_empty() {
             self.native.clear();
@@ -747,7 +804,7 @@ impl Manager {
         }
         if config_changed && self.installed_cmd {
             self.notice =
-                "Config changed. Pause and approve the new cmd_allowed profile in Components."
+                "Config changed. Pause and approve the new cmd_allowed profile in Kanata Components."
                     .into();
         }
         let restart = !self.p.paused
@@ -797,11 +854,14 @@ impl Manager {
                     self.p.config = name.to_owned();
                     self.p.paused = true;
                     self.p.overrides.clear();
-                    self.record("Found default Kanata configuration. Choose another file in Onboarding if needed.");
+                    self.record("Found default Kanata configuration. Choose another file in General if needed.");
                     break;
                 }
             }
         }
+    }
+    fn passive(a: &str, v: &str) -> bool {
+        matches!(a, "tick" | "logs" | "onboarding") || (a == "refresh" && v == "tab")
     }
     fn dispatch(&mut self, a: &str, v: &str) -> Result<()> {
         let first = !self.initialized;
@@ -814,7 +874,8 @@ impl Manager {
             self.devices.len(),
         );
         let previous = self.error.clone();
-        if !matches!(a, "tick" | "noop" | "logs" | "onboarding") {
+        let passive = Self::passive(a, v);
+        if !passive && a != "noop" {
             self.record(&format!("Action: {a}"));
         }
         let previous_check = self.history_check.clone();
@@ -848,7 +909,7 @@ impl Manager {
             }
         } else if !self.error.is_empty() && self.error != previous {
             self.record(&format!("Error: {}", self.error))
-        } else if !self.notice.is_empty() && !matches!(a, "tick" | "logs" | "onboarding") {
+        } else if !self.notice.is_empty() && !passive {
             self.record(&self.notice.clone())
         }
         result
@@ -881,13 +942,45 @@ impl Manager {
         self.notice = format!("Kanata paused because {label} was disabled or removed. Restore both permissions, then choose Resume.");
         Ok(())
     }
+    fn force_health(&self, first: bool, a: &str, v: &str) -> bool {
+        // Only reuse component probes across rapid navigation. Controller,
+        // device listing and diagnostics still run, even on a cache hit.
+        let fresh_tab = v == "tab"
+            && matches!(a, "refresh" | "logs")
+            && self
+                .last_health
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        first || !(fresh_tab || matches!(a, "tick" | "noop"))
+    }
     fn act(&mut self, a: &str, v: &str) -> Result<()> {
         let first = !self.initialized;
         self.initialized = true;
-        if !matches!(a, "tick" | "logs" | "onboarding") {
+        if !Self::passive(a, v) && a != "checkKanataUpdate" {
             self.error.clear();
             self.access_action = "";
             self.notice.clear()
+        }
+        if a == "updateChecks" {
+            let previous = self.p.update_checks;
+            self.p.update_checks = v.parse()?;
+            if let Err(error) = self.save() {
+                self.p.update_checks = previous;
+                return Err(error);
+            }
+            if !self.p.update_checks {
+                self.updates = updates::Check::default();
+            }
+            return Ok(());
+        }
+        if a == "testKanata" {
+            return self.test_kanata(v);
+        }
+        if a == "downloadKanata" {
+            return self.download_kanata(
+                v,
+                (std::env::consts::OS, std::env::consts::ARCH),
+                install::download,
+            );
         }
         if a == "permissionLoss" {
             return self.safety_pause(v);
@@ -899,11 +992,14 @@ impl Manager {
             self.wanted = false;
             return Ok(());
         }
-        self.status(first || !matches!(a, "tick" | "noop"));
+        let quiet = !first && self.quiet_tick(a, v);
+        self.poll_status(self.force_health(first, a, v), quiet);
+        self.poll_updates(a, updates::fetch);
         if first {
             self.wanted = self.running;
         }
         match a {
+            "checkKanataUpdate" => return Ok(()),
             "tick" | "refresh" | "wake" | "noop" | "onboarding" => {
                 let viewing = a == "onboarding" || (a == "tick" && v == "onboarding");
                 if viewing || (self.running && a == "tick" && v == "settingsActive") {
@@ -922,7 +1018,11 @@ impl Manager {
                     }
                 }
                 if viewing || self.p.watch || self.p.reload || first || a != "tick" {
-                    self.scan(a == "wake", matches!(a, "refresh" | "onboarding"))?
+                    self.poll_scan(
+                        a == "wake",
+                        matches!(a, "refresh" | "onboarding"),
+                        quiet && !self.running,
+                    )?
                 }
                 if first && a == "tick" && self.p.should_start() && !self.running {
                     self.start(false)?;
@@ -952,7 +1052,8 @@ impl Manager {
                 return self.plan_change(a, v)
             }
             "applyComponents" => return self.apply_components(v),
-            "review" => {
+            "installKanata" => return self.install_kanata(v),
+            "review" | "reviewKanata" => {
                 ensure!(
                     self.p.cmd_allowed && !self.running,
                     "Pause Kanata before reviewing a command profile."
@@ -1068,7 +1169,7 @@ impl Manager {
                 self.scan(false, true)?;
                 if self.installed_cmd {
                     self.notice =
-                        "Pause and approve your new device selection in Components.".into();
+                        "Pause and approve your new device selection in Kanata Components.".into();
                 } else if self.running && !self.p.paused {
                     self.start(true)?;
                 }
@@ -1105,7 +1206,7 @@ impl Manager {
                 self.pause_for_setup()?;
                 let result = install::install(&self.dir, &self.p, v);
                 self.status(true);
-                result.context("Setup did not finish. Check Components before resuming.")?;
+                result.context("Setup did not finish. Check Kanata Components before resuming.")?;
                 ensure!(
                     self.matches(),
                     "Installation incomplete. Check package and engine versions."
@@ -1117,6 +1218,7 @@ impl Manager {
                 }
             }
             "offboard" => {
+                self.staged = None;
                 self.pending_change = None;
                 self.wanted = false;
                 self.p.paused = true;
@@ -1135,6 +1237,7 @@ impl Manager {
                     "candidate.kbd".into(),
                     "engine.new".into(),
                     "check.new".into(),
+                    "update.new".into(),
                     "approval.kbd".into(),
                 ];
                 files.extend(RELEASES.engines.iter().flat_map(|e| {
@@ -1261,7 +1364,7 @@ fn respond(msg: &str) -> Value {
             let mut view = m.state();
             view["change"] = json!(m.pending_change);
             response = Some(view);
-        } else if req.action == "review" {
+        } else if matches!(req.action.as_str(), "review" | "reviewKanata") {
             let (profile, hash) = install::review(&m.p)?;
             let mut view = m.state();
             view["profileReview"] = json!(profile);
@@ -1334,14 +1437,16 @@ mod integration {
     #[test]
     fn catalog_defaults() {
         let m = Manager::default();
-        assert_eq!(m.p.engine, "1.12.0");
-        assert_eq!(m.p.driver, "6.2.0");
+        assert_eq!(m.p.engine, "1.13.0");
+        assert_eq!(m.p.driver, "9.0.0");
+        assert!(pair("1.13.0", "8.0.0").is_ok());
+        assert!(pair("1.13.0", "6.2.0").is_err());
         assert_eq!(m.state()["engines"].as_array().unwrap().len(), 5);
         assert_eq!(
             m.state()["drivers"],
             serde_json::json!(["9.0.0", "8.9.0", "8.8.0", "8.7.0", "8.6.0"])
         );
-        assert_eq!(m.state()["recommended"], "1.12.0");
+        assert_eq!(m.state()["recommended"], "1.13.0");
     }
     #[test]
     fn decisions() {
@@ -1354,7 +1459,7 @@ mod integration {
         assert!(!state["running"].as_bool().unwrap());
         assert_eq!(state["drivers"].as_array().unwrap().len(), 5);
         m.choose_driver("8.9.0").unwrap();
-        assert_eq!(m.p.engine, "1.13.0-prerelease-1");
+        assert_eq!(m.p.engine, "1.13.0");
         m.choose("1.13.0-prerelease-1").unwrap();
         assert_eq!(m.p.driver, "8.9.0");
         m.choose_driver("6.2.0").unwrap();
@@ -1367,6 +1472,24 @@ mod integration {
             m.choose_driver(&d.version).unwrap();
             assert!(pair(&m.p.engine, &m.p.driver).is_ok());
         }
+    }
+    #[test]
+    fn tab_health_is_bounded_and_does_not_suppress_manual_refresh() {
+        let mut m = Manager::default();
+        assert!(m.force_health(false, "refresh", "tab"));
+        m.last_health = Some(Instant::now());
+        for action in ["refresh", "logs"] {
+            assert!(Manager::passive(action, "tab"));
+            assert!(!m.force_health(false, action, "tab"));
+            assert!(m.force_health(false, action, ""));
+            assert!(m.force_health(true, action, "tab"));
+        }
+        for action in ["wake", "onboarding", "resume", "install"] {
+            assert!(m.force_health(false, action, "tab"));
+        }
+        m.last_health = Some(Instant::now() - Duration::from_secs(2));
+        assert!(!Manager::passive("refresh", ""));
+        assert!(m.force_health(false, "logs", "tab"));
     }
     #[test]
     fn actionable_start_failure() {
@@ -1547,9 +1670,9 @@ fn privacy_history_is_not_live() -> Result<()> {
     n.observe(128 | 17 | 36);
     n.remember(true);
     assert_eq!(n.state()["privacyReady"], true);
-    n.choose_driver("9.0.0")?;
+    n.choose_driver("6.2.0")?;
     assert_eq!(n.state()["privacyReady"], false);
-    n.choose("1.12.0")?;
+    n.choose("1.13.0")?;
     n.p.cmd_allowed = true;
     assert_eq!(n.state()["privacyReady"], false);
     n.p.cmd_allowed = false;
@@ -1581,6 +1704,24 @@ fn no_implicit_permissions() {
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
+    #[test]
+    fn update_checks_persist_across_launches() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("kg-checks-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        assert!(Manager::load(dir.clone())?.p.update_checks);
+        fs::write(dir.join("settings.json"), br#"{"interval":30}"#)?;
+        let mut m = Manager::load(dir.clone())?;
+        assert_eq!(m.state()["kanataUpdate"]["enabled"], true);
+        for enabled in [false, true] {
+            m.dispatch("updateChecks", &enabled.to_string())?;
+            assert_eq!(m.state()["kanataUpdate"]["enabled"], enabled);
+            m = Manager::load(dir.clone())?;
+            assert_eq!(m.state()["kanataUpdate"]["enabled"], enabled);
+            assert_eq!(m.p.interval, 30);
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn update_intervals_and_restart_feedback() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("kg-interval-{}", std::process::id()));

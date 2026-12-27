@@ -13,6 +13,9 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 python3 tests/control.py
 python3 tests/permission_pause.py
+python3 tests/update.py
+xcrun swiftc -swift-version 5 -parse-as-library -warnings-as-errors macos/KanataUpdates.swift tests/Updates.swift -o target/update-tests
+target/update-tests
 for test in Configs PrivacyChecks Onboarding; do
   xcrun swiftc -swift-version 5 -parse-as-library -warnings-as-errors macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift "tests/$test.swift" -o "target/$test"
   "target/$test" "$PREVIOUS"
@@ -22,7 +25,7 @@ version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
 python3 tests/release.py "dist/Kanata-GUI-$version-arm64-adhoc.dmg" "$PREVIOUS"
 ```
 
-The last test verifies the image and its sidecar, mounts read-only, checks the Applications link, validates original bundle seals and exercises old → new → old → new with a disposable home. To keep cfprefsd away from real preferences it changes the ID and re-signs **only temporary copies** before launching them. It checks selection, notes and source bytes, not Gatekeeper, real grants or hardware. Also run the fixture tests and hardware checks in README. Reject a changed or truncated image. Do not distribute `-local` builds.
+The last test verifies the image and its sidecar, mounts read-only, checks the Applications link, validates original bundle seals and exercises old → new → old → new with a disposable home. To keep cfprefsd away from real preferences it changes the ID and re-signs **only temporary copies** before launching them. It checks selection, notes and source bytes, not Gatekeeper, real grants or hardware. Also run the [native fixtures](docs/development.md#native-fixtures) and [hardware checks](docs/development.md#hardware-acceptance). Reject a changed or truncated image. Do not distribute `-local` builds.
 
 ## Public release checks
 

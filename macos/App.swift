@@ -1,6 +1,7 @@
 import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
+import UserNotifications
 import SwiftUI
 
 private struct Snapshot: Decodable, Equatable {
@@ -20,8 +21,30 @@ private struct Snapshot: Decodable, Equatable {
         let engine, driver, variant, token: String
         let setup: Bool
     }
+    struct KanataStage: Decodable, Equatable {
+        let version, driver, variant, config, output: String
+        let valid: Bool?
+    }
+    let kanataStage: KanataStage?
     let change: Change?
     let reviewHash, profileReview: String?
+    struct KanataUpdate: Decodable, Equatable {
+        struct Release: Codable, Equatable {
+            struct Asset: Codable, Equatable {
+                let name, url: String
+                let size: UInt64
+                let sha256: String?
+            }
+            let version, changelog: String
+            let asset: Asset?
+        }
+        let enabled: Bool
+        let installed, status, error: String
+        let downloadError: String?
+        let latest: Release?
+        let prereleases: [Release]
+    }
+    let kanataUpdate: KanataUpdate
     let engines, drivers: [String]
     let interval: Int
     let watch, reload, autoStart: Bool
@@ -45,7 +68,6 @@ private struct Snapshot: Decodable, Equatable {
         return "Kanata stopped"
     }
     var canToggle: Bool { running || (helper && `extension` && driverHelper && !config.isEmpty) }
-    var needsSetup: Bool { config.isEmpty || !installed || !helper }
     var file: String { URL(fileURLWithPath: config).lastPathComponent }
 }
 
@@ -60,7 +82,7 @@ private func request(_ action: String, _ value: String) throws -> Snapshot {
 }
 
 @main @MainActor
-private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var icons = IconSelection.load() {
         didSet {
             guard oldValue != icons else { return }
@@ -70,11 +92,23 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
     }
     @Published var library = ConfigLibrary()
     @Published var tab = "Onboarding"
+    @Published var revealEngineUpdates = false
     private let guide = PermissionPanel()
     private let permissionWatch = PermissionWatch()
     func applicationWillTerminate(_ notification: Notification) { permissionWatch.stop() }
     private var menuIcon: NSImage?
-    @Published private(set) var state: Snapshot?
+    private let updateItem = NSMenuItem(title: "Update...", action: #selector(showUpdates), keyEquivalent: "")
+    @Published var updates = UpdatePreferences() {
+        didSet { updateOffer() }
+    }
+    private var disablingUpdates = false
+    private(set) var offeredVersion: String?
+    private var notificationTask: Task<Void, Never>?
+    // UserNotifications requires an app bundle; standalone Swift fixtures have none.
+    private let notificationCenter = Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
+    @Published private(set) var state: Snapshot? {
+        didSet { updateOffer(firstSnapshot: oldValue == nil) }
+    }
     @Published private(set) var progress: String?
     @Published private(set) var failure = ""
     @Published private(set) var notice = ""
@@ -82,21 +116,26 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
     private var pending = 0
     private var quitting = false
     private var window: NSWindow?
+    private var settingsFrame: NSRect?
+    private var releaseSettings: DispatchWorkItem?
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     static func main() {
         let app = NSApplication.shared
         let agent = Agent()
-        app.setActivationPolicy(.accessory)
         app.delegate = agent
         withExtendedLifetime(agent) { app.run() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["warnOnQuit": true])
+        notificationCenter?.delegate = self
         let bar = NSMenu()
         let app = NSMenu()
         app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        updateItem.target = self
+        updateItem.isHidden = offeredVersion == nil
+        app.addItem(updateItem)
         app.addItem(withTitle: "Quit Kanata GUI", action: #selector(quit), keyEquivalent: "q").target = self
         let file = NSMenu(title: "File")
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -118,11 +157,22 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         send("tick")
         let login = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
-        if !login && !CommandLine.arguments.contains("--background") { showSettings() }
+        let background = login || CommandLine.arguments.contains("--background")
+        // Switching to accessory on a normal launch loses Launch Services’ activation.
+        if background {
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            showSettings()
+        }
         #if KG_SMOKE
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
             guard let s = state else { fatalError("No decoded snapshot: \(failure)") }
             precondition(s.config.isEmpty && !s.running)
+            if background {
+                precondition(NSApp.activationPolicy() == .accessory && window == nil)
+            } else {
+                precondition(NSApp.isActive && window?.isKeyWindow == true)
+            }
             showSettings()
             precondition(NSApp.activationPolicy() == .regular && window?.isVisible == true)
             window?.performClose(nil)
@@ -147,9 +197,11 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
 
     @objc private func tick(_ timer: Timer) {
         guard pending == 0 else { return }
-        let checking = (tab == "Onboarding" && window?.isVisible == true && window?.isMiniaturized == false) || guide.visible
+        let visible = !NSApp.isHidden && window?.isVisible == true && window?.isMiniaturized == false
+        let checking = (tab == "Onboarding" && visible) || guide.visible
         let settingsActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
-        send("tick", checking ? "onboarding" : (settingsActive ? "settingsActive" : ""))
+        let context = settingsActive ? "settingsActive" : (visible ? "" : "background")
+        send("tick", checking ? "onboarding" : context)
     }
     @objc private func wake(_ notification: Notification) { send("wake") }
     @objc private func quit() { if progress == nil { NSApp.terminate(nil) } }
@@ -184,7 +236,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
                     }
                     NSApp.reply(toApplicationShouldTerminate: false)
                     quitting = false
-                    failure = "Couldn’t confirm Kanata stopped. Check the control helper or turn off “Stop Kanata when this app quits” in Options."
+                    failure = "Couldn’t confirm Kanata stopped. Check the control helper or turn off “Stop Kanata when this app quits” in General → Startup."
                     updateMenu()
                     showSettings()
                 }
@@ -201,9 +253,28 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         guide.close()
         NSApp.setActivationPolicy(.accessory)
+        // Keep a quick reopen cheap, but don't retain an idle SwiftUI graph.
+        releaseSettings?.cancel()
+        let release = DispatchWorkItem { [weak self, weak closing] in
+            guard let self, let closing, closing === self.window,
+                  !closing.isVisible, closing.attachedSheet == nil else { return }
+            self.settingsFrame = closing.frame
+            closing.contentViewController = nil
+            self.window = nil
+        }
+        releaseSettings = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: release)
+    }
+
+    @objc private func showUpdates() {
+        tab = "Onboarding"
+        revealEngineUpdates = true
+        showSettings()
     }
 
     @objc private func showSettings() {
+        releaseSettings?.cancel()
+        releaseSettings = nil
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
             applyIcons()
@@ -216,7 +287,12 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
             panel.delegate = self
             panel.isReleasedWhenClosed = false
             panel.setContentSize(NSSize(width: 640, height: 580))
-            panel.center()
+            if let settingsFrame {
+                let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: settingsFrame.midX, y: settingsFrame.midY)) }
+                panel.setFrame(panel.constrainFrameRect(settingsFrame, to: screen ?? panel.screen), display: false)
+            } else {
+                panel.center()
+            }
             window = panel
         }
         if tab == "Onboarding" && (window?.isVisible != true || window?.isMiniaturized == true) {
@@ -227,10 +303,56 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         window?.makeKeyAndOrderFront(nil)
     }
 
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        await offeredVersion == nil ? [] : [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse) async {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier { await showUpdates() }
+    }
+
+    private func updateOffer(firstSnapshot: Bool = false) {
+        let update = state?.kanataUpdate
+        let latest = !disablingUpdates && update?.enabled == true && update?.status == "available" ? update?.latest : nil
+        let version = updates.offer(latest?.version)
+        // Notification Center can still hold a previous launch’s offer.
+        guard firstSnapshot || version != offeredVersion else { return }
+        offeredVersion = version
+        updateItem.isHidden = version == nil
+        applyIcons()
+        notificationTask?.cancel()
+        guard let center = notificationCenter else { return }
+        func clearNotification() {
+            let ids = [UpdatePreferences.notificationID]
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+        clearNotification()
+        guard let version, let request = updates.notification(for: version) else { return }
+        notificationTask = Task {
+            do {
+                guard !Task.isCancelled, try await center.requestAuthorization(options: [.alert]),
+                      !Task.isCancelled else { return }
+                try await center.add(request)
+                if Task.isCancelled {
+                    if offeredVersion == nil { clearNotification() }
+                    return
+                }
+                updates.didNotify(version)
+            } catch {
+                if !Task.isCancelled { NSLog("Kanata update notification failed: %@", error.localizedDescription) }
+            }
+        }
+    }
+
     private func applyIcons() {
         let paused = state?.running == false
         NSApp.applicationIconImage = icons.dock.image(points: 512, paused: paused)
+        NSApp.dockTile.badgeLabel = offeredVersion == nil ? nil : "1"
         menuIcon = icons.app.image(points: 20, paused: paused)
+        if offeredVersion != nil { menuIcon = menuIcon?.withUpdateDot() }
         updateMenu()
     }
 
@@ -238,9 +360,10 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         let title = progress ?? state?.status ?? (failure.isEmpty ? "Checking Kanata…" : "Kanata unavailable")
         let symbol = !failure.isEmpty ? "exclamationmark.triangle" :
             (state?.running == true ? "keyboard.fill" : "keyboard")
-        menuIcon?.accessibilityDescription = "Kanata: \(title)"
-        item.button?.image = menuIcon ?? NSImage(systemSymbolName: symbol, accessibilityDescription: "Kanata: \(title)")
-        item.button?.toolTip = "Kanata: \(title)"
+        let description = "Kanata: \(title)" + (offeredVersion.map { " · Update available: \($0)" } ?? "")
+        menuIcon?.accessibilityDescription = description
+        item.button?.image = menuIcon ?? NSImage(systemSymbolName: symbol, accessibilityDescription: description)
+        item.button?.toolTip = description
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ label: String, _ selector: Selector?, _ key: String = "", enabled: Bool = true) {
@@ -255,6 +378,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         add("Open Config", #selector(openConfig), "o", enabled: state?.config.isEmpty == false && progress == nil)
         menu.addItem(.separator())
         add("Settings…", #selector(showSettings), ",")
+        if offeredVersion != nil { add("Update...", #selector(showUpdates)) }
         add("Quit Kanata GUI", #selector(quit), "q", enabled: progress == nil)
         item.menu = menu
     }
@@ -267,15 +391,25 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
 
     func send(_ action: String, _ value: String = "") {
         guard !quitting || action == "permissionLoss" else { return }
-        let automatic = action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
+        // Tab reads, like onboarding, must not spin/disable the whole form or
+        // dismiss feedback. Explicit Refresh still uses the normal busy state.
+        let tabRead = value == "tab" && (action == "refresh" || action == "logs")
+        let automatic = tabRead || action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
         if !automatic {
             guard progress == nil else { return }
             progress = ["applyComponents": "Pausing and applying selection…", "install": "Preparing and installing…", "offboard": "Removing components…",
                         "pause": "Pausing…", "resume": "Resuming…", "restart": "Restarting…",
+                        "installKanata": "Verifying and installing Kanata…", "reviewKanata": "Reviewing profile…",
+                        "downloadKanata": "Downloading and verifying Kanata…", "testKanata": "Checking config with staged Kanata…",
                         "localEngine": "Verifying Kanata…", "localDriver": "Verifying driver…",
                         "review": "Preparing profile…", "check": "Checking config…", "refresh": "Checking devices…",
                         "access": "Requesting engine access…", "capture": "Enabling error capture…"][action] ?? "Updating…"
             dismissMessage()
+        }
+        // An older tick can return while the preference is queued.
+        if action == "updateChecks", value == "false" {
+            disablingUpdates = true
+            updateOffer()
         }
         pending += 1
         queue.async {
@@ -283,6 +417,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
             DispatchQueue.main.async { [self] in
                 pending -= 1
                 if !automatic { progress = nil }
+                if action == "updateChecks" { disablingUpdates = false }
                 let first = state == nil
                 switch result {
                 case .success(let next):
@@ -301,13 +436,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
                     }
                     if action == "offboard", next.error.isEmpty, next.notice == "Removed managed components." {
                         library.reset()
+                        state = next
+                        updates.reset()
                         IconSelection.reset()
                         UserDefaults.standard.removeObject(forKey: "stopOnQuit")
                         UserDefaults.standard.removeObject(forKey: "warnOnQuit")
                         let service = SMAppService.mainApp
                         if service.status == .enabled || service.status == .requiresApproval {
                             do { try service.unregister() } catch {
-                                state = next
                                 failure = "Components removed. Turn off the login item in System Settings."
                                 updateMenu()
                                 return
@@ -320,18 +456,17 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
                     if !automatic || first || action == "permissionLoss" || (next.lostGrant != state?.lostGrant && !next.lostGrant.isEmpty) || (!next.error.isEmpty && next.error != state?.error) { failure = next.error }
                     if !automatic || first || (!next.notice.isEmpty && next.notice != state?.notice) { notice = next.notice }
                     if next.error.isEmpty && (next.change != nil || next.reviewHash != nil) {
-                        confirm(next, removing: false)
+                        confirm(next, removing: false, updating: action == "reviewKanata")
                         return
                     }
                     let iconChanged = state?.running != next.running
                     if next.selected && library.notes[next.config] == nil { library.add([next.config]) }
-                    if state != next { state = next }
+                    if state != next || action == "updateChecks" { state = next }
                     if iconChanged { applyIcons() }
                     if action == "applyComponents", next.error.isEmpty, !next.running, !next.installed || !next.helper {
                         if next.variant == "Standard" { send("install") }
                         else if next.selected { send("review") }
                     }
-                    if first && next.needsSetup && !next.running { showSettings() }
                 case .failure(let error):
                     state = nil
                     failure = "Couldn’t read Kanata’s status. \(error.localizedDescription)"
@@ -415,19 +550,39 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
         }
     }
 
-    func confirm(_ snapshot: Snapshot, removing: Bool) {
+    func downloadUpdate(_ release: Snapshot.KanataUpdate.Release) {
+        do {
+            let data = try JSONEncoder().encode(release)
+            send("downloadKanata", String(decoding: data, as: UTF8.self))
+        } catch { failure = "Couldn’t prepare this download. Check for updates again." }
+    }
+
+    func installStagedKanata(_ snapshot: Snapshot) {
+        guard let stage = snapshot.kanataStage, stage.version == offeredVersion,
+              stage.variant == snapshot.variant else { failure = "Download the current update first."; return }
+        if snapshot.variant == "cmd_allowed" { send("reviewKanata") }
+        else { confirm(snapshot, removing: false, updating: true) }
+    }
+
+    func confirm(_ snapshot: Snapshot, removing: Bool, updating: Bool = false) {
         guard let window else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         let change = snapshot.change
         let commands = !removing && change == nil && snapshot.variant == "cmd_allowed"
-        let engine = change?.engine ?? snapshot.engine
+        let candidate = updating ? snapshot.kanataStage : nil
+        if updating && candidate == nil { failure = "Download Kanata again."; return }
+        let engine = candidate?.version ?? change?.engine ?? snapshot.engine
         let kind = change?.variant ?? snapshot.variant
-        let driver = change?.driver ?? snapshot.driver
+        let driver = candidate?.driver ?? change?.driver ?? snapshot.driver
         let setup = change?.setup ?? true
         let pause = snapshot.running ? "Pause & " : ""
         var button = pause + (setup ? "Set Up" : "Apply")
         alert.messageText = change == nil ? "Set up Kanata?" : "Change Kanata components?"
+        if updating {
+            alert.messageText = "Install the staged Kanata update?"
+            button = pause + "Install Update"
+        }
         var details = ["Kanata \(engine) (\(kind))\nVirtual keyboard driver \(driver)"]
         if snapshot.running { details.append("Kanata will pause before the change and stay paused until you choose Resume.") }
         if setup {
@@ -473,7 +628,15 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
                 self.failure = "The selected releases changed. Review them and try again."
                 return
             }
-            if let change { self.send("applyComponents", change.token) }
+            if let candidate {
+                let selection = ["version": engine, "driver": driver, "variant": kind, "approval": snapshot.reviewHash ?? ""]
+                guard self.offeredVersion == candidate.version, self.state?.kanataStage == candidate,
+                      let data = try? JSONEncoder().encode(selection) else {
+                    self.failure = "The staged update changed. Review it again."
+                    return
+                }
+                self.send("installKanata", String(decoding: data, as: UTF8.self))
+            } else if let change { self.send("applyComponents", change.token) }
             else { self.send(removing ? "offboard" : "install", snapshot.reviewHash ?? "") }
         }
     }
@@ -481,7 +644,6 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, Ob
 
 private struct SettingsView: View {
     @ObservedObject var agent: Agent
-    @State private var advanced = false
     @State private var confirmCapture = false
     @State private var login = SMAppService.mainApp.status
     @State private var loginError = ""
@@ -508,24 +670,31 @@ private struct SettingsView: View {
                 }
                 .padding(20).disabled(agent.progress != nil)
                 Picker("Settings", selection: $agent.tab) {
-                    ForEach(["Onboarding", "Devices", "Options", "Logs", "Offboarding"], id: \.self) { Text($0) }
+                    Text("General").tag("Onboarding")
+                    ForEach(["Devices", "Logs", "Offboarding"], id: \.self) { Text($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented).padding(.horizontal, 20).padding(.bottom, 12)
                 .onChange(of: agent.tab) { _, selection in
                     if selection == "Onboarding" { agent.send("onboarding") }
-                    if selection == "Devices" { agent.send("refresh") }
-                    if selection == "Logs" { agent.send("logs") }
+                    if selection == "Devices" { agent.send("refresh", "tab") }
+                    if selection == "Logs" { agent.send("logs", "tab") }
                 }
-                Form {
-                    switch agent.tab {
-                    case "Devices": devices(state)
-                    case "Options": options(state)
-                    case "Logs": logs(state)
-                    case "Offboarding": offboarding
-                    default: onboarding(state)
+                ScrollViewReader { reader in
+                    Form {
+                        switch agent.tab {
+                        case "Devices": devices(state)
+                        case "Logs": logs(state)
+                        case "Offboarding": offboarding
+                        default: onboarding(state)
+                        }
+                    }
+                    .formStyle(.grouped).disabled(agent.progress != nil)
+                    .onChange(of: agent.revealEngineUpdates, initial: true) { _, requested in
+                        guard requested else { return }
+                        reader.scrollTo("engineUpdates", anchor: .top)
+                        agent.revealEngineUpdates = false
                     }
                 }
-                .formStyle(.grouped).disabled(agent.progress != nil)
             } else {
                 Spacer()
                 if agent.failure.isEmpty { ProgressView("Checking Kanata…") }
@@ -609,8 +778,95 @@ private struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private func kanataRelease(_ s: Snapshot) -> some View {
+        let update = s.kanataUpdate
+        Toggle("Check for Kanata updates", isOn: binding(update.enabled, "updateChecks"))
+            .id("engineUpdates")
+        Button(update.status == "failed" ? "Retry" : "Check for Updates") { agent.send("checkKanataUpdate") }
+            .disabled(!update.enabled || update.status == "checking" || update.status == "notInstalled")
+        if update.status == "checking" {
+            ProgressView("Checking for Kanata updates…").controlSize(.small)
+        } else if update.status == "failed" {
+            mark(nil, "Couldn’t check for Kanata updates", update.error)
+        } else if update.status == "upToDate" {
+            Text("No newer stable release is available.")
+        } else if update.status == "notInstalled" {
+            Text("Set up Kanata before checking for updates.")
+        } else if update.status == "available", let release = update.latest {
+            let stage = s.kanataStage
+            let ready = stage?.version == release.version && stage?.variant == s.variant
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Latest stable: Kanata \(release.version)").font(.headline)
+                    Spacer()
+                    if let url = URL(string: release.changelog) { Link("Changelog", destination: url) }
+                }
+                if agent.updates.ignored.contains(release.version) {
+                    Text("This version is ignored. Reset ignored versions to offer it again.")
+                } else {
+                    if let error = update.downloadError {
+                        Text(error).textSelection(.enabled)
+                    } else if agent.offeredVersion == release.version {
+                        stagedActions(s, release: release, ready: ready)
+                    }
+                    Button("Ignore This Version") { agent.updates.ignored.append(release.version) }
+                }
+            }
+        }
+        if !agent.updates.ignored.isEmpty {
+            DisclosureGroup("Ignored Versions (\(agent.updates.ignored.count))") {
+                ForEach(agent.updates.ignored, id: \.self) { Text($0) }
+                Button("Reset Ignored Versions") { agent.updates.ignored.removeAll() }
+            }
+        }
+        if update.enabled && !update.prereleases.isEmpty {
+            Text("Prereleases").font(.subheadline.bold())
+            ForEach(update.prereleases, id: \.version) { release in
+                if let url = URL(string: release.changelog) {
+                    Link("View \(release.version) on GitHub", destination: url)
+                        .font(.callout)
+                        .accessibilityLabel("View Kanata prerelease \(release.version) on GitHub")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func stagedActions(_ s: Snapshot, release: Snapshot.KanataUpdate.Release, ready: Bool) -> some View {
+        Text("Download and test without installing. Installation requires separate confirmation.")
+            .font(.callout).foregroundStyle(.secondary)
+        HStack {
+            Button("Download") { agent.downloadUpdate(release) }.disabled(ready)
+            Button("Test Config") { agent.send("testKanata", release.version) }
+                .disabled(!ready || s.config.isEmpty)
+            if ready {
+                Text(s.config.isEmpty ? "Choose a config above." : "\(s.variant) ready")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if ready, let stage = s.kanataStage {
+            if stage.config == s.config, let valid = stage.valid {
+                Label(valid ? "Last test passed" : "Last test failed. Edit the config and test again.",
+                      systemImage: valid ? "checkmark.circle" : "exclamationmark.triangle")
+                if !valid && !stage.output.isEmpty {
+                    ScrollView {
+                        Text(stage.output).font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }.frame(height: 100)
+                }
+            }
+            if !s.installed || !s.helper {
+                Text("Select the installed components before updating.")
+            } else if s.variant == "cmd_allowed" && s.running {
+                Text("Pause Kanata before reviewing your command profile.")
+            } else {
+                Button("Install Kanata \(stage.version)…") { agent.installStagedKanata(s) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
     @ViewBuilder private func onboarding(_ s: Snapshot) -> some View {
-        Section("Configuration") {
+        Section("Your Config") {
             ForEach(agent.library.paths, id: \.self) { path in
                 configRow(path, selected: path == s.config, running: s.running)
             }
@@ -631,43 +887,42 @@ private struct SettingsView: View {
                 }
             }
         }
-        Section("Components") {
+        Section("Kanata Components") {
             HStack {
                 mark(s.installed && s.helper, "Kanata and virtual keyboard",
                      s.installed ? (s.helper ? "Installed. Kanata remaps your keys using your config." : "Control helper unavailable. Set it up to start and pause Kanata without a password.") :
-                     "Kanata \(s.engine) (\(s.variant)) · Driver \(s.driver)")
+                     "Selected: Kanata \(s.engine) (\(s.variant)) · Driver \(s.driver)")
                 setupButton(s)
             }
-            HStack {
-                mark(s.extension, "Driver extension", s.extension
-                     ? "Enabled. The Karabiner extension creates the virtual keyboard."
-                     : "Allow the Karabiner extension in System Settings to create the virtual keyboard.")
-                Button("Extensions…") { agent.send("extensions") }
-            }
-            HStack {
-                mark(s.driverHelper, "Driver helper", s.driverHelper
-                     ? "Running. This background service connects Kanata to the virtual keyboard."
-                     : "Not running. Kanata needs this service to send remapped keys to the virtual keyboard.")
-                Button("Refresh") { agent.send("refresh") }
-            }
-            DisclosureGroup(isExpanded: $advanced) {
+            Text("Choose either release first. Kanata keeps the other selection if it’s compatible.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            let engine = s.installedEngine.isEmpty ? "" : "\(s.installedEngine) (\(s.installedVariant))"
+            component("Kanata engine", installed: engine) {
                 releasePicker(s, driver: false)
                 Picker("Kanata binary", selection: binding(s.variant, "variant")) {
                     Text("Standard").tag("Standard")
                     Text("cmd_allowed").tag("cmd_allowed")
                 }
-                releasePicker(s, driver: true)
-                LabeledContent("Installed Kanata", value: s.installedEngine.isEmpty ? "Not detected" : "\(s.installedEngine) (\(s.installedVariant))")
-                LabeledContent("Installed driver", value: s.installedDriver.isEmpty ? "Not detected" : s.installedDriver)
-                Text(s.driver == "6.2.0" ? "Driver 6.2.0 matches this Kanata release. Choosing a newer driver switches to a compatible prerelease." : "Choose either release first. Kanata keeps the other selection if it’s compatible.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if s.variant == "cmd_allowed" {
                     Text("Commands can run as root. Use a trusted, self-contained config. Pause to review and install it. Changes require approval again.")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-            } label: {
-                Text("Advanced").frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle()).onTapGesture { advanced.toggle() }
+                kanataRelease(s)
+            }
+            component("Virtual keyboard driver", installed: s.installedDriver) {
+                releasePicker(s, driver: true)
+                HStack {
+                    mark(s.extension, "Driver extension", s.extension
+                         ? "Enabled. The Karabiner extension creates the virtual keyboard."
+                         : "Allow the Karabiner extension in System Settings to create the virtual keyboard.")
+                    Button("Extensions…") { agent.send("extensions") }
+                }
+                HStack {
+                    mark(s.driverHelper, "Driver helper", s.driverHelper
+                         ? "Running. This background service connects Kanata to the virtual keyboard."
+                         : "Not running. Kanata needs this service to send remapped keys to the virtual keyboard.")
+                    Button("Refresh") { agent.send("refresh") }
+                }
             }
         }
         Section {
@@ -687,7 +942,9 @@ private struct SettingsView: View {
         } header: {
             Text("Privacy & Security")
         }
+        startupAndRecovery(s)
         IconPicker(selection: $agent.icons, paused: !s.running)
+        aboutGUI
     }
 
     private func permission(_ title: String, _ detail: String, _ action: String, _ s: Snapshot) -> some View {
@@ -700,6 +957,13 @@ private struct SettingsView: View {
             .accessibilityLabel("Grant permission for \(title)")
             .disabled(action != "manager" && (s.running || !s.helper || s.installedEngine.isEmpty))
         }
+    }
+
+    @ViewBuilder private func component<Content: View>(_ title: String, installed: String,
+                                                       @ViewBuilder controls: () -> Content) -> some View {
+        LabeledContent(title, value: installed.isEmpty ? "Not detected" : "Installed: \(installed)")
+            .font(.headline).accessibilityAddTraits(.isHeader)
+        controls().padding(.leading, 16)
     }
 
     private func releasePicker(_ s: Snapshot, driver: Bool) -> some View {
@@ -753,7 +1017,7 @@ private struct SettingsView: View {
                 .toggleStyle(.switch).disabled(s.config.isEmpty || device.hashLocked || !device.known || s.installedEngine.isEmpty)
             }
         } footer: {
-            Text(s.config.isEmpty ? "Choose a config in Onboarding to change devices." : (s.installedEngine.isEmpty ? "Install Kanata to validate device changes." : "Switches apply by name and restart running Kanata. They don’t edit your config."))
+            Text(s.config.isEmpty ? "Choose a config in General to change devices." : (s.installedEngine.isEmpty ? "Install Kanata to validate device changes." : "Switches apply by name and restart running Kanata. They don’t edit your config."))
         }
         if s.devices.contains(where: \.overridden) {
             Section {
@@ -798,7 +1062,7 @@ private struct SettingsView: View {
         Binding(get: { value }, set: { agent.send(action, String(describing: $0)) })
     }
 
-    @ViewBuilder private func options(_ s: Snapshot) -> some View {
+    private var aboutGUI: some View {
         Section("Kanata GUI") {
             HStack {
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")")
@@ -809,6 +1073,9 @@ private struct SettingsView: View {
             Text("To update or roll back, quit Kanata GUI and replace the app in Applications with the version you want. Your configs stay in place.")
                 .font(.callout).foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder private func startupAndRecovery(_ s: Snapshot) -> some View {
         Section("Startup") {
             Toggle("Open Kanata GUI at login", isOn: Binding(get: { login == .enabled }, set: setLogin))
             if login == .requiresApproval {
@@ -831,7 +1098,7 @@ private struct SettingsView: View {
                 Text("Restart Kanata when a keyboard connects or disconnects, or when your Mac wakes.")
             }
             if s.installedVariant == "cmd_allowed" {
-                Text("For cmd_allowed, pause and approve config changes in Onboarding → Components.")
+                Text("For cmd_allowed, pause and approve config changes in General → Kanata Components.")
             } else {
                 Toggle(isOn: binding(s.reload, "reload")) {
                     Text("Reload config when the file changes")
