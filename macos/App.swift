@@ -45,6 +45,12 @@ private struct Snapshot: Decodable, Equatable {
         let prereleases: [Release]
     }
     let kanataUpdate: KanataUpdate
+    struct DriverUpdate: Decodable, Equatable {
+        let checking, checked: Bool
+        let installed, notice: String
+        let available, error: String?
+    }
+    let driverUpdate: DriverUpdate
     let engines, drivers: [String]
     let interval: Int
     let watch, reload, autoStart: Bool
@@ -97,11 +103,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     private let permissionWatch = PermissionWatch()
     let guiUpdater = GUIUpdater()
     lazy var coordinator = UpdateCoordinator { [weak self] in self?.startCheck($0) }
-    // Adapter returns a compatible version, nil for current, or throws on failure.
-    // Keep the verified offer and all installation actions in the driver service.
-    var checkDriver: () async throws -> String? = {
-        throw GUIUpdateError("Driver update checking is unavailable.")
-    }
+    private var driverCheckQueued = false
     private var engineCheckQueued = false
 
     private func startCheck(_ component: UpdateComponent) {
@@ -120,13 +122,18 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
             engineCheckQueued = true
             send("checkKanataUpdate")
         case .driver:
-            Task {
-                do {
-                    let version = try await checkDriver()
-                    coordinator.report(.driver, version.map(UpdateResult.available) ?? .current)
-                } catch { coordinator.report(.driver, .failed(error.localizedDescription)) }
-            }
+            guard !quitting else { coordinator.report(.driver, .failed("Quitting.")); return }
+            driverCheckQueued = true
+            send("checkDriverUpdate")
         }
+    }
+
+    private func reportDriver(_ update: Snapshot.DriverUpdate) {
+        // A preceding tick may still contain the last offer. Repeated snapshots
+        // must not move the next automatic check six hours into the future.
+        guard !driverCheckQueued, !update.checking, update.checked else { return }
+        let result = update.error.map(UpdateResult.failed) ?? update.available.map(UpdateResult.available) ?? .current
+        if coordinator.results[.driver] != result { coordinator.report(.driver, result) }
     }
 
     private func reportEngine(_ update: Snapshot.KanataUpdate) {
@@ -448,7 +455,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     func send(_ action: String, _ value: String = "") {
         guard !quitting || action == "permissionLoss" else { return }
         if guiUpdater.busy || guiUpdater.backup != nil,
-           ["applyComponents", "install", "installKanata", "downloadKanata", "offboard"].contains(action) {
+           ["applyComponents", "planDriverUpdate", "install", "installKanata", "downloadKanata", "offboard"].contains(action) {
             failure = "Finish updating Kanata GUI before changing components."
             return
         }
@@ -456,7 +463,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
         // dismiss feedback. Explicit Refresh still uses the normal busy state.
         let tabRead = value == "tab" && (action == "refresh" || action == "logs")
         if action == "tick", !quitting, progress == nil { coordinator.schedule(updates) }
-        let automatic = tabRead || action == "checkKanataUpdate" || action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
+        let automatic = tabRead || action == "checkKanataUpdate" || action == "checkDriverUpdate"
+            || action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
         if !automatic {
             guard progress == nil else { return }
             progress = ["applyComponents": "Pausing and applying selection…", "install": "Preparing and installing…", "offboard": "Removing components…",
@@ -479,12 +487,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
             DispatchQueue.main.async { [self] in
                 pending -= 1
                 if action == "checkKanataUpdate" { engineCheckQueued = false }
+                if action == "checkDriverUpdate" { driverCheckQueued = false }
                 if !automatic { progress = nil }
                 if action == "updateChecks" { disablingUpdates = false }
                 let first = state == nil
                 switch result {
                 case .success(let next):
                     reportEngine(next.kanataUpdate)
+                    reportDriver(next.driverUpdate)
                     if next.error.isEmpty && window?.isVisible == true && (action == "input" || action == "access") {
                         guide.present(file: URL(fileURLWithPath: "/Library/KanataGUI/kanata"),
                                       pane: action == "input" ? "Input Monitoring" : "Accessibility")
@@ -532,6 +542,9 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
                         else if next.selected { send("review") }
                     }
                 case .failure(let error):
+                    if !driverCheckQueued, coordinator.results[.driver] == .checking {
+                        coordinator.report(.driver, .failed(error.localizedDescription))
+                    }
                     if !engineCheckQueued { coordinator.report(.engine, .failed(error.localizedDescription)) }
                     state = nil
                     failure = "Couldn’t read Kanata’s status. \(error.localizedDescription)"
@@ -710,10 +723,12 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
 private struct SettingsView: View {
     @ObservedObject var agent: Agent
     @ObservedObject private var gui: GUIUpdater
+    @ObservedObject private var checks: UpdateCoordinator
 
     init(agent: Agent) {
         self.agent = agent
         self.gui = agent.guiUpdater
+        self.checks = agent.coordinator
     }
 
     private var componentsLocked: Bool { gui.busy || gui.backup != nil }
@@ -765,11 +780,7 @@ private struct SettingsView: View {
                     }
                     .formStyle(.grouped).disabled(agent.progress != nil)
                     .onChange(of: agent.revealEngineUpdates, initial: true) { _, requested in
-                        if requested { engineExpanded = true }
-                    }
-                    // Wait for the update row to enter the form before scrolling to it.
-                    .onChange(of: agent.revealEngineUpdates && engineExpanded, initial: true) { _, ready in
-                        guard ready else { return }
+                        guard requested else { return }
                         reader.scrollTo("engineUpdates", anchor: .top)
                         agent.revealEngineUpdates = false
                     }
@@ -859,19 +870,7 @@ private struct SettingsView: View {
 
     @ViewBuilder private func kanataRelease(_ s: Snapshot) -> some View {
         let update = s.kanataUpdate
-        Toggle("Automatically check for Kanata updates", isOn: binding(update.enabled, "updateChecks"))
-            .id("engineUpdates")
-        Button(update.status == "failed" ? "Retry" : "Check for Updates") { agent.coordinator.check(.engine) }
-            .disabled(update.status == "checking" || update.status == "notInstalled")
-        if update.status == "checking" {
-            ProgressView("Checking for Kanata updates…").controlSize(.small)
-        } else if update.status == "failed" {
-            mark(nil, "Couldn’t check for Kanata updates", update.error)
-        } else if update.status == "upToDate" {
-            Text("No newer stable release is available.")
-        } else if update.status == "notInstalled" {
-            Text("Set up Kanata before checking for updates.")
-        } else if update.status == "available", let release = update.latest {
+        if update.status == "available", let release = update.latest {
             let stage = s.kanataStage
             let ready = stage?.version == release.version && stage?.variant == s.variant
             VStack(alignment: .leading, spacing: 8) {
@@ -986,7 +985,6 @@ private struct SettingsView: View {
                     Text("Commands can run as root. Use a trusted, self-contained config. Pause to review and install it. Changes require approval again.")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                kanataRelease(s)
             }
             component("Virtual keyboard driver", installed: s.installedDriver, isExpanded: $driverExpanded) {
                 releasePicker(s, driver: true)
@@ -1024,7 +1022,7 @@ private struct SettingsView: View {
         }
         startupAndRecovery(s)
         IconPicker(selection: $agent.icons, paused: !s.running)
-        aboutGUI
+        updatesSection(s)
     }
 
     private func permission(_ title: String, _ detail: String, _ action: String, _ s: Snapshot) -> some View {
@@ -1159,19 +1157,67 @@ private struct SettingsView: View {
         return gui.installed
     }
 
-    private var aboutGUI: some View {
-        Section("Application") {
-            component("Kanata GUI", installed: installedGUIVersion) {
-                VStack(alignment: .leading, spacing: 8) {
-                    guiStatus.font(.callout).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("guiUpdateStatus")
-                    HStack {
-                        guiAction.accessibilityIdentifier("guiUpdateAction")
-                        Spacer()
-                        Link("All Versions", destination: URL(string: "https://github.com/plasmadice/kanata-gui/releases")!)
-                    }
+    private func updateRow<Details: View>(_ component: UpdateComponent, _ title: String,
+                                         installed: String, automatic: Binding<Bool>,
+                                         @ViewBuilder details: () -> Details) -> some View {
+        let result = checks.results[component] ?? .idle
+        return VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(title, value: installed.isEmpty ? "Not detected" : "Installed: \(installed)")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            HStack {
+                Toggle("Automatically check for updates", isOn: automatic)
+                    .toggleStyle(.checkbox)
+                    .accessibilityLabel("Automatically check for \(title) updates")
+                Spacer()
+                Button("Check for Updates") { checks.check(component) }
+                    .accessibilityLabel("Check for Updates to \(title)")
+                    .disabled(result == .checking || (component == .gui && componentsLocked))
+            }
+            if component != .gui {
+                switch result {
+                case .checking: ProgressView("Checking for \(title) updates…").controlSize(.small)
+                case .current: Text("\(title) is up to date.")
+                case .failed(let message):
+                    Text("Couldn’t check \(title): \(message)").foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .idle, .available: EmptyView()
                 }
             }
+            details()
+        }.padding(.vertical, 4)
+    }
+
+    private func updatesSection(_ s: Snapshot) -> some View {
+        Section("Updates") {
+            updateRow(.gui, "Kanata GUI", installed: installedGUIVersion, automatic: $agent.updates.guiAutomatic) {
+                guiStatus.font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("guiUpdateStatus")
+                HStack {
+                    guiAction.accessibilityIdentifier("guiUpdateAction")
+                    Spacer()
+                    Link("All Versions", destination: URL(string: "https://github.com/plasmadice/kanata-gui/releases")!)
+                }
+            }
+            updateRow(.engine, "Kanata engine", installed: s.installedEngine,
+                      automatic: binding(s.kanataUpdate.enabled, "updateChecks")) {
+                if checks.results[.engine] != .checking { kanataRelease(s).disabled(componentsLocked) }
+            }.id("engineUpdates")
+            updateRow(.driver, "Virtual keyboard driver", installed: s.driverUpdate.installed,
+                      automatic: $agent.updates.driverAutomatic) {
+                if case .available(let version) = checks.results[.driver], s.driverUpdate.available == version {
+                    Text("Compatible driver \(version) is available.")
+                    Button("Update Driver…") { agent.send("planDriverUpdate", version) }
+                        .disabled(componentsLocked)
+                    Text("Setup also reinstalls the selected engine and helper. Review before applying.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if checks.results[.driver] != .checking, !s.driverUpdate.notice.isEmpty {
+                    Text(s.driverUpdate.notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button("Check for All Updates") { checks.checkAll() }
+                .disabled(componentsLocked || checks.results.values.contains(.checking))
+                .help("Checks all three components, even when automatic checks are off.")
         }
     }
 
@@ -1202,10 +1248,7 @@ private struct SettingsView: View {
             Button("Relaunch Kanata GUI") { gui.relaunch() }
         case .checking, .downloading, .installing:
             ProgressView().controlSize(.small).accessibilityLabel("Kanata GUI update in progress")
-        case .failed:
-            Button("Try Again") { agent.coordinator.check(.gui) }.accessibilityLabel("Try Again to Check for Kanata GUI Updates")
-        case .idle, .current:
-            Button("Check for Updates") { agent.coordinator.check(.gui) }.accessibilityLabel("Check for Updates to Kanata GUI")
+        case .idle, .current, .failed: EmptyView()
         }
     }
 

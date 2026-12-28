@@ -74,7 +74,7 @@ struct UpdatePreferences {
         guard offer(version) != nil, store.string(forKey: Self.notified) != version else { return nil }
         let content = UNMutableNotificationContent()
         content.title = "Kanata \(version) is available"
-        content.body = "Review this stable release in General → Kanata Components."
+        content.body = "Review this stable release in General → Updates."
         return UNNotificationRequest(identifier: Self.notificationID, content: content, trigger: nil)
     }
 

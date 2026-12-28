@@ -61,7 +61,7 @@ import UserNotifications
 
         let request = prefs.notification(for: version)!
         precondition(request.content.title.contains(version) && request.trigger == nil)
-        precondition(request.content.body.contains("General → Kanata Components"), "Wrong update destination")
+        precondition(request.content.body.contains("General → Updates"), "Wrong update destination")
         prefs.didNotify(version)
         prefs = reload()
         precondition(prefs.notification(for: version) == nil)
