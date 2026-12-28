@@ -69,6 +69,7 @@ mod tests {
     }
 }
 mod diagnostics;
+mod driver_updates;
 mod install;
 mod staged;
 mod updates;
@@ -173,6 +174,8 @@ struct PrivacyCheck {
 }
 #[derive(Serialize)]
 struct ComponentChange {
+    #[serde(skip)]
+    driver_update: bool,
     engine: String,
     driver: String,
     variant: &'static str,
@@ -182,6 +185,7 @@ struct ComponentChange {
 #[derive(Default)]
 struct Manager {
     updates: updates::Check,
+    driver_updates: driver_updates::Check,
     pending_change: Option<ComponentChange>,
     history_check: PrivacyCheck,
     driver_install: String,
@@ -469,6 +473,10 @@ impl Manager {
         match action {
             "engine" => draft.choose(value)?,
             "driver" => draft.choose_driver(value)?,
+            "planDriverUpdate" => {
+                self.require_driver_offer(value)?;
+                draft.p.driver = value.to_owned();
+            }
             "variant" => draft.select_variant(value)?,
             "localDriver" | "localEngine" => {
                 imported = draft.load_component(Path::new(value), action == "localDriver")?;
@@ -487,6 +495,7 @@ impl Manager {
         }
         let kind = variant(p.cmd_allowed);
         self.pending_change = Some(ComponentChange {
+            driver_update: action == "planDriverUpdate",
             token: self.change_token(&p.engine, &p.driver, kind),
             setup,
             engine: p.engine,
@@ -522,6 +531,9 @@ impl Manager {
             "Kanata’s state changed. Review the selection again."
         );
         pair(&c.engine, &c.driver)?;
+        if c.driver_update {
+            self.require_driver_offer(&c.driver)?;
+        }
         self.pause_for_setup()?;
         let old = self.p.clone();
         self.p.engine = c.engine;
@@ -598,7 +610,7 @@ impl Manager {
         let p = &self.p;
         let c = &self.history_check;
         let current = self.matches() && self.identity.is_some() && c.component == self.component();
-        json!({"kanataUpdate":self.update_state(),
+        let mut state = json!({"kanataUpdate":self.update_state(),
         "lastCheck":c,"checkCurrent":current,"privacyReady":current && self.live_privacy & (128|48|15) == (128|48|5),
         "running":self.running,"installed":self.matches(),"helper":self.helper,"extension":self.ext,"driverHelper":self.vhid,
    "kanataStage":self.staged.as_ref().filter(|s| s.variant == variant(p.cmd_allowed)),
@@ -606,7 +618,9 @@ impl Manager {
    "input":bit(self.permissions),"access":bit(self.permissions>>2),"config":p.config,"valid":match self.valid{Some(true)=>"yes",Some(false)=>"no",None=>"unknown"},
    "logs":self.history.iter().rev().collect::<Vec<_>>(),"report":self.report,"capture":diagnostics::capture(),"error":self.error,"notice":self.notice,"engine":p.engine,"driver":p.driver,"variant":variant(p.cmd_allowed),"installedVariant":variant(self.installed_cmd),"installedEngine":self.installed_engine,"installedDriver":self.installed_driver,
    "recommended":recommended().tag,"engines":RELEASES.engines.iter().take(5).map(|e|&e.tag).collect::<Vec<_>>(),"drivers":RELEASES.drivers.iter().take(5).map(|d|&d.version).collect::<Vec<_>>(),
-   "interval":p.interval,"watch":p.watch,"reload":p.reload,"autoStart":p.auto_start,"devices":self.devices,"selected":!p.config.is_empty(),"native":self.native,"listError":self.list_error,"saveToken":if self.valid==Some(true){self.save_token.as_str()}else{""}})
+   "interval":p.interval,"watch":p.watch,"reload":p.reload,"autoStart":p.auto_start,"devices":self.devices,"selected":!p.config.is_empty(),"native":self.native,"listError":self.list_error,"saveToken":if self.valid==Some(true){self.save_token.as_str()}else{""}});
+        state["driverUpdate"] = self.driver_update_state();
+        state
     }
     fn quiet_tick(&self, action: &str, value: &str) -> bool {
         action == "tick" && value == "background" && self.p.paused && !self.running && !self.wanted
@@ -955,7 +969,7 @@ impl Manager {
     fn act(&mut self, a: &str, v: &str) -> Result<()> {
         let first = !self.initialized;
         self.initialized = true;
-        if !Self::passive(a, v) && a != "checkKanataUpdate" {
+        if !Self::passive(a, v) && !matches!(a, "checkKanataUpdate" | "checkDriverUpdate") {
             self.error.clear();
             self.access_action = "";
             self.notice.clear()
@@ -995,11 +1009,12 @@ impl Manager {
         let quiet = !first && self.quiet_tick(a, v);
         self.poll_status(self.force_health(first, a, v), quiet);
         self.poll_updates(a, updates::fetch);
+        self.poll_driver(a == "checkDriverUpdate", driver_updates::fetch);
         if first {
             self.wanted = self.running;
         }
         match a {
-            "checkKanataUpdate" => return Ok(()),
+            "checkKanataUpdate" | "checkDriverUpdate" => return Ok(()),
             "tick" | "refresh" | "wake" | "noop" | "onboarding" => {
                 let viewing = a == "onboarding" || (a == "tick" && v == "onboarding");
                 if viewing || (self.running && a == "tick" && v == "settingsActive") {
@@ -1048,9 +1063,8 @@ impl Manager {
                 self.report();
                 self.notice = "Native engine errors enabled. Choose Resume when ready.".into();
             }
-            "engine" | "driver" | "variant" | "localEngine" | "localDriver" => {
-                return self.plan_change(a, v)
-            }
+            "engine" | "driver" | "variant" | "localEngine" | "localDriver"
+            | "planDriverUpdate" => return self.plan_change(a, v),
             "applyComponents" => return self.apply_components(v),
             "installKanata" => return self.install_kanata(v),
             "review" | "reviewKanata" => {
@@ -1359,7 +1373,7 @@ fn respond(msg: &str) -> Value {
         m.dispatch(&req.action, &req.value)?;
         if matches!(
             req.action.as_str(),
-            "engine" | "driver" | "variant" | "localEngine" | "localDriver"
+            "engine" | "driver" | "variant" | "localEngine" | "localDriver" | "planDriverUpdate"
         ) {
             let mut view = m.state();
             view["change"] = json!(m.pending_change);
@@ -1435,16 +1449,25 @@ mod integration {
         Ok(())
     }
     #[test]
+    fn driver_check_reports_receipt_not_selection() {
+        let m = Manager {
+            installed_driver: "9.0.0".into(),
+            ..Default::default()
+        };
+        assert_eq!(m.state()["driverUpdate"]["installed"], "9.0.0");
+        assert_eq!(m.state()["driverUpdate"]["checked"], false);
+    }
+    #[test]
     fn catalog_defaults() {
         let m = Manager::default();
         assert_eq!(m.p.engine, "1.13.0");
-        assert_eq!(m.p.driver, "9.0.0");
+        assert_eq!(m.p.driver, "9.1.0");
         assert!(pair("1.13.0", "8.0.0").is_ok());
         assert!(pair("1.13.0", "6.2.0").is_err());
         assert_eq!(m.state()["engines"].as_array().unwrap().len(), 5);
         assert_eq!(
             m.state()["drivers"],
-            serde_json::json!(["9.0.0", "8.9.0", "8.8.0", "8.7.0", "8.6.0"])
+            serde_json::json!(["9.1.0", "9.0.0", "8.9.0", "8.8.0", "8.7.0"])
         );
         assert_eq!(m.state()["recommended"], "1.13.0");
     }
