@@ -230,7 +230,7 @@ mod tests {
         m.dispatch("downloadKanata", &release().to_string())?;
         let state = m.state();
         assert_eq!(state["kanataStage"]["version"], "1.13.0");
-        assert_eq!(state["kanataStage"]["driver"], "9.0.0");
+        assert_eq!(state["kanataStage"]["driver"], "9.1.0");
         for (text, valid) in [
             ("(defsrc a) (deflayer base b)", true),
             ("(defsrc a) (deflayer base", false),
@@ -243,7 +243,7 @@ mod tests {
             if !valid {
                 m.helper = true;
                 m.installed_driver = m.p.driver.clone();
-                let err = m.install_kanata(r#"{"version":"1.13.0","driver":"9.0.0","variant":"Standard","approval":""}"#).unwrap_err();
+                let err = m.install_kanata(r#"{"version":"1.13.0","driver":"9.1.0","variant":"Standard","approval":""}"#).unwrap_err();
                 assert!(err.to_string().contains("rejected"));
             }
             assert_eq!(stage["output"].as_str().unwrap().is_empty(), valid);
@@ -287,7 +287,7 @@ mod tests {
         m.choose("1.12.0")?;
         let err = m
             .install_kanata(
-                r#"{"version":"1.13.0","driver":"9.0.0","variant":"Standard","approval":""}"#,
+                r#"{"version":"1.13.0","driver":"9.1.0","variant":"Standard","approval":""}"#,
             )
             .unwrap_err();
         assert!(err.to_string().contains("Download"), "{err}");

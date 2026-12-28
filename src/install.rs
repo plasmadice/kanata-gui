@@ -401,7 +401,7 @@ mod tests {
 #[ignore = "Requires approved pinned assets in target/fixture; no elevation"]
 fn staged_assets() -> Result<()> {
     let dir = std::env::current_dir()?.join("target/fixture");
-    let (e, d) = pair("1.13.0", "9.0.0")?;
+    let (e, d) = pair("1.13.0", "9.1.0")?;
     std::fs::copy(
         dir.join("engine.zip"),
         dir.join(format!("{}.zip", e.archive)),
@@ -492,11 +492,11 @@ fn local_components() -> Result<()> {
     m.plan_change("localDriver", pkg.to_str().unwrap())?;
     assert_eq!(m.p.engine, "1.12.0");
     let proposed = m.pending_change.take().unwrap();
-    assert_eq!(proposed.driver, "9.0.0");
+    assert_eq!(proposed.driver, "9.1.0");
     assert_eq!(proposed.engine, "1.13.0");
     assert!(m.load_component(&pkg, false).is_err());
     m.load_component(&pkg, true)?;
-    assert_eq!(m.p.driver, "9.0.0");
+    assert_eq!(m.p.driver, "9.1.0");
     assert_eq!(m.p.engine, "1.13.0");
     let (latest, driver) = pair(&m.p.engine, &m.p.driver)?;
     assert_eq!(sha(&dir.join(format!("{}.pkg", driver.sha)))?, driver.sha);

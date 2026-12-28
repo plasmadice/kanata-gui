@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(dir=base / 'target') as work:
  let settings=m.dir.join("settings.json");let before=fs::read(&settings)?;
  m.dispatch("engine","1.12.0")?;
  assert!(m.pending_change.is_none() && m.running);
- for (action,v,tag,d,kind) in [("engine","1.13.0-prerelease-1","1.13.0-prerelease-1","9.0.0","Standard"),
+ for (action,v,tag,d,kind) in [("engine","1.13.0-prerelease-1","1.13.0-prerelease-1","9.1.0","Standard"),
      ("driver","8.9.0","1.13.0","8.9.0","Standard"),
      ("variant","cmd_allowed","1.12.0","6.2.0","cmd_allowed")] {
     m.dispatch(action,v)?;
@@ -104,7 +104,30 @@ with tempfile.TemporaryDirectory(dir=base / 'target') as work:
  switched.dispatch("check","")?;switched.dispatch("resume","")?;
  assert!(switched.running);switched.dispatch("pause","")?;
  assert_eq!(fs::read_to_string(extra)?,src);assert_eq!(fs::read_to_string(f)?,src);
- println!("PASS: blocked live switch, unreadable config, paused switch, recheck and resume");Ok(())
+ println!("PASS: blocked live switch, unreadable config, paused switch, recheck and resume");
+ // Exercise a confirmed driver plan with the disposable controller only.
+ // An unpackaged build must refuse setup before any download or elevation.
+ assert!(option_env!("KG_CONTROL_SHA").is_none());
+ let mut updater=Manager::load(std::env::current_dir()?.join("driver-test"))?;
+ updater.p.driver="9.0.0".into();
+ updater.installed_driver=updater.p.driver.clone();
+ updater.installed_engine=updater.p.engine.clone();
+ updater.helper=true;
+ updater.driver_updates.fixture();
+ updater.plan_change("planDriverUpdate","9.1.0")?;
+ let token=updater.pending_change.as_ref().unwrap().token.clone();
+ updater.driver_updates=driver_updates::Check::default();
+ assert!(updater.apply_components(&token).is_err());
+ assert_eq!(updater.p.driver,"9.0.0");
+ updater.driver_updates.fixture();
+ updater.plan_change("planDriverUpdate","9.1.0")?;
+ let token=updater.pending_change.as_ref().unwrap().token.clone();
+ updater.apply_components(&token)?;
+ assert!(updater.p.paused && updater.p.driver=="9.1.0");
+ let error=updater.dispatch("install","").unwrap_err();
+ assert!(format!("{error:#}").contains("Use the packaged app"));
+ assert!(Manager::load(updater.dir.clone())?.p.paused && !control(b'?')?);
+ println!("PASS: driver setup refused before download or elevation; pause persisted");Ok(())
 }
 """)
     launch('bootstrap',domain,str(plist)).check_returncode()
