@@ -39,10 +39,21 @@ with TemporaryDirectory(dir=base) as tmp:
                            late=[stable] * 100).items():
         Path(name).write_text(json.dumps(feed))
     Path('failed').write_text('not JSON')
+    def driver_release(driver):
+        tag = 'v' + driver['version']
+        pkg = 'Karabiner-DriverKit-VirtualHIDDevice-' + driver['version'] + '.pkg'
+        url = f'https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases/download/{tag}/{pkg}'
+        return dict(tag_name=tag, draft=False, prerelease=False, assets=[dict(
+            name=pkg, state='uploaded', digest='sha256:' + driver['sha'], browser_download_url=url)])
+    Path('compatible').write_text(json.dumps([driver_release(d) for d in json.loads(Path('releases.json').read_text())['drivers']
+                                              if d['version'] in ('6.2.0', '9.1.0')]))
     Path('transport').write_text('''#!/bin/sh
 set -eu
 for url do :; done
 case "$url" in
+    https://api.github.com/repos/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases*)
+        echo driver >> driverRequests
+        test -f online && cat compatible || exit 1;;
     https://api.github.com/repos/jtroo/kanata/releases*)
         printf '%s\\n' "$url" >> requests
         feed=$(cat feed)
@@ -58,13 +69,13 @@ case "$url" in
 esac
 ''')
     Path('transport').chmod(0o700)
-    for f in ['src/updates.rs', 'src/install.rs']:
+    for f in ['src/updates.rs', 'src/install.rs', 'src/driver_updates.rs']:
         edit(f, '"/usr/bin/curl"', None, '"./transport"')
     lib = 'src/lib.rs'
     edit(lib, 'fn privacy(action:', 'fn bit(', 'fn privacy(_: &str) -> i32 { 0 }\n')
     edit(lib, '    fn poll_status(&mut self, force:', '    fn observe(', '''    fn poll_status(&mut self, _: bool, _: bool) {
         self.helper = true;
-        self.installed_engine = "1.12.0".into();
+        self.installed_engine = self.p.engine.clone();
         self.installed_driver = self.p.driver.clone();
     }
 ''')
@@ -73,7 +84,7 @@ esac
             Ok(m) => *guard = Some(m),
 ''')
     edit(lib, '        m.dispatch(&req.action, &req.value)?;', None, '''        match req.action.as_str() {
-            "tick" | "wake" | "onboarding" | "checkKanataUpdate" | "updateChecks" | "downloadKanata" => m.dispatch(&req.action, &req.value)?,
+            "tick" | "wake" | "onboarding" | "checkKanataUpdate" | "checkDriverUpdate" | "planDriverUpdate" | "updateChecks" | "downloadKanata" => m.dispatch(&req.action, &req.value)?,
             "installKanata" => fs::write("confirmed", &req.value)?,
             _ => panic!("unexpected action"),
         }''')
@@ -113,7 +124,6 @@ private extension Agent {
     func probe(_ phase: String, _ suite: String) throws {
         let store = UserDefaults(suiteName: suite)!
         updates = UpdatePreferences(store)
-        checkDriver = { throw GUIUpdateError("Fixture offline") }
         let alerts = notificationCenter!
         func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: name) }
         func write(_ file: String, _ value: String) { try! value.write(toFile: file, atomically: true, encoding: .utf8) }
@@ -140,7 +150,7 @@ private extension Agent {
         }
         func settle() {
             wait {
-                if state!.kanataUpdate.status != "checking" { return true }
+                if state!.kanataUpdate.status != "checking" && coordinator.results[.driver] != .checking { return true }
                 act("tick"); return false
             }
         }
@@ -190,7 +200,9 @@ private extension Agent {
                 }
             }
             precondition(guiUpdater.phase == .idle)
-            try verifyGUI("0.9.9", "Check for Updates")
+            panel.setContentSize(NSSize(width: 550, height: 1050))
+            try verifyGUI("Updates", "0.9.9", "Check for Updates", "Check for All Updates",
+                          "Kanata engine", "Virtual keyboard driver", "Automatically check")
             guiUpdater.phase = .checking
             try verifyGUI("Checking for Kanata GUI updates")
             guiUpdater.phase = .idle
@@ -209,10 +221,11 @@ private extension Agent {
                 dismissMessage()
             }
             guiUpdater.phase = .failed("Offline")
-            try verifyGUI("Offline", "Try Again")
+            try verifyGUI("Offline", "Check for Updates")
             guiUpdater.phase = .relaunchRequired("0.10.0")
             try verifyGUI("Installed: 0.10.0", "Relaunch Kanata GUI")
             guiUpdater.phase = .idle
+            panel.setContentSize(NSSize(width: 550, height: 440))
             render()
             print("PASS: General GUI versions, check, install offer, operation guards, failure and relaunch")
             document.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
@@ -227,6 +240,60 @@ private extension Agent {
             print("PASS: General tab and update navigation in minimum-size Settings")
             store.synchronize()
             print("PASS: legacy startup, mixed feed, only stable alert and menus")
+        case "preferences":
+            let panel = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 550, height: 790),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+            defer { panel.orderOut(nil) }
+            func values() -> [Bool] { [updates.guiAutomatic, state!.kanataUpdate.enabled, updates.driverAutomatic] }
+            var expected = [true, false, false]
+            precondition(values() == expected)
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func render() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25)) }
+            window = panel
+            func click(_ label: String, _ row: Int, count: Int) throws {
+                let host = NSHostingView(rootView: SettingsView(agent: self)
+                    .environment(\.openURL, OpenURLAction { _ in .discarded }))
+                panel.contentView = host
+                panel.orderFrontRegardless()
+                render()
+                let doc = descendants(host).compactMap { $0 as? NSScrollView }.first!.documentView!
+                doc.scrollToVisible(NSRect(x: 0, y: doc.bounds.maxY - 1, width: 1, height: 1))
+                render()
+                let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: image)
+                let request = VNRecognizeTextRequest()
+                try VNImageRequestHandler(cgImage: image.cgImage!).perform([request])
+                let labels = request.results!.filter {
+                    $0.topCandidates(1).first!.string.localizedCaseInsensitiveContains(label)
+                }.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+                precondition(labels.count == count, label)
+                let box = labels[row].boundingBox
+                let point = NSPoint(x: box.midX * host.bounds.width, y: box.midY * host.bounds.height)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+                }
+                render(); drain()
+            }
+            for row in [0, 1, 2, 0, 1, 2] {
+                try click("Automatically check", row, count: 3)
+                expected[row].toggle()
+                precondition(values() == expected, "Toggle \(row): \(values()) vs \(expected)")
+                panel.orderOut(nil)
+                panel.contentView = nil
+            }
+            print("PASS: three independent checkbox clicks and reverse clicks across recreated Settings views")
+            try click("Check for All Updates", 0, count: 1)
+            settle()
+            precondition(coordinator.results[.driver] == .available("9.1.0"))
+            precondition(coordinator.results[.engine] == .current && coordinator.results[.gui] == .current)
+            try click("Update Driver", 0, count: 1)
+            wait { panel.attachedSheet != nil }
+            panel.endSheet(panel.attachedSheet!, returnCode: .alertFirstButtonReturn)
+            wait { panel.attachedSheet == nil }; render(); drain()
+            precondition(state!.driver == "9.0.0" && values() == expected)
+            print("PASS: Check for All Updates, compatible driver offer, Update Driver and Cancel")
         case "restart":
             precondition(!updates.guiAutomatic && !updates.driverAutomatic)
             check("upToDate", previews: 1)
@@ -238,7 +305,7 @@ private extension Agent {
             print("PASS: preview only, no promotion, prior alert dismissed, runtime disable")
         case "disabled":
             precondition(updates.driverAutomatic && !updates.guiAutomatic)
-            wait { coordinator.results[.driver] == .failed("Fixture offline") }
+            guard case .failed(let error) = coordinator.results[.driver], error.contains("GitHub") else { fatalError("Expected offline driver") }
             precondition(guiUpdater.phase == .idle)
             updates.driverAutomatic = false
             check("disabled"); blocked(); precondition(count() == before && !exists("delivered"))
@@ -251,13 +318,16 @@ private extension Agent {
             drain(); settle()
             wait { coordinator.results[.gui] == .current }
             precondition(coordinator.results[.engine] == .available("1.13.0"))
-            precondition(coordinator.results[.driver] == .failed("Fixture offline"))
+            precondition(coordinator.results[.driver] == .failed(error))
+            let requests = try String(contentsOfFile: "driverRequests", encoding: .utf8)
+            precondition(requests == "driver\ndriver\n")
             precondition(!state!.kanataUpdate.enabled && count() == before + 2)
             precondition(actionableVersion == "1.13.0")
             precondition(alerts.prompts == 0 && offeredVersion == nil)
-            checkDriver = { "9.0.0" }
+            write("online", "yes")
             coordinator.check(.driver)
-            wait { coordinator.results[.driver] == .available("9.0.0") }
+            drain(); settle()
+            precondition(coordinator.results[.driver] == .current, String(describing: coordinator.results))
             precondition(count() == before + 2 && !state!.kanataUpdate.enabled)
             act("updateChecks", "false")
             act("updateChecks", "true"); check("unchecked")
@@ -317,9 +387,12 @@ private extension Agent {
     subprocess.run('xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -warnings-as-errors -target arm64-apple-macosx14.0 -import-objc-header macos/Bridge.h macos/App.swift macos/GUIUpdater.swift macos/GUIInstaller.swift macos/KanataUpdates.swift macos/IconSelection.swift macos/OnboardingTools.swift macos/Privacy.swift target/debug/libkanata_gui.a -o probe'.split(), check=True)
     suite = 'dev.kanata-gui.qa.' + str(uuid.uuid4())
     try:
-        for phase in ['initial', 'restart', 'disabled', 'enabled']:
+        for phase in ['initial', 'restart', 'disabled', 'enabled', 'preferences']:
             if phase == 'disabled':
                 Path('delivered').write_text('previous stable alert')
+            if phase == 'preferences':
+                settings = Path('private/settings.json')
+                settings.write_text(json.dumps(dict(json.loads(settings.read_text()), engine='1.13.0', driver='9.0.0')))
             subprocess.run(['./probe', phase, suite], check=True, timeout=30)
             assert json.loads(Path('private/settings.json').read_text()).get('update_checks', True) == (phase in ('initial', 'disabled'))
     finally:
