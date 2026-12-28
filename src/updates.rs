@@ -198,11 +198,12 @@ fn archive(a: &Value, tag: &str) -> Result<Asset> {
 
 impl Manager {
     pub(super) fn poll_updates(&mut self, action: &str, fetch: fn(Weak<()>) -> Result<Releases>) {
-        if self.p.update_checks
-            && matches!(action, "tick" | "onboarding" | "checkKanataUpdate")
-            && !self.installed_engine.is_empty()
-        {
-            self.updates.poll(action == "checkKanataUpdate", fetch);
+        let manual = action == "checkKanataUpdate";
+        // A tick may collect a manual result even when it cannot start a check.
+        let poll = matches!(action, "tick" | "onboarding")
+            && (self.p.update_checks || self.updates.pending.is_some());
+        if (manual || poll) && !self.installed_engine.is_empty() {
+            self.updates.poll(manual, fetch);
         }
     }
 
@@ -230,12 +231,12 @@ impl Manager {
             _ => Vec::new(),
         };
         let (status, error) = match result {
-            _ if !self.p.update_checks => ("disabled", String::new()),
             _ if self.installed_engine.is_empty() && self.identity.is_none() => {
                 ("notInstalled", String::new())
             }
             _ if installed.is_err() => ("failed", "Unknown installed Kanata version".into()),
             None if self.updates.pending.is_some() => ("checking", String::new()),
+            None if !self.p.update_checks => ("disabled", String::new()),
             None => ("unchecked", String::new()),
             Some(Err(e)) => ("failed", e.to_string()),
             Some(Ok(_)) if latest.is_some() => ("available", String::new()),
@@ -464,11 +465,23 @@ mod tests {
         assert!(lifetime.upgrade().is_none());
         m = Manager::load(dir.clone())?;
         m.installed_engine = "1.12.0".into();
-        for action in ["tick", "tick", "onboarding", "checkKanataUpdate"] {
+        for action in ["tick", "tick", "onboarding"] {
             m.poll_updates(action, |_| panic!("checks disabled"));
             assert!(m.updates.started.is_none());
             assert_eq!(m.update_state()["status"], "disabled");
         }
+        m.poll_updates("checkKanataUpdate", |_| latest(&[stable()]));
+        assert_eq!(m.update_state()["status"], "checking");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while m.updates.pending.is_some() {
+            assert!(Instant::now() < deadline);
+            m.poll_updates("tick", |_| panic!("duplicate manual check"));
+        }
+        assert_eq!(m.update_state()["status"], "available");
+        assert_eq!(m.update_state()["enabled"], false);
+        m.updates.started = Some(Instant::now() - Duration::from_secs(7 * 3600));
+        m.poll_updates("tick", |_| panic!("automatic checks disabled"));
+        assert!(m.updates.pending.is_none());
         m.dispatch("updateChecks", "true")?;
         m.poll_updates("tick", |_| latest(&[stable(), preview("v1.14.0-rc.1")]));
         assert_eq!(m.update_state()["status"], "checking");

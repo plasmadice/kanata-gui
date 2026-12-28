@@ -20,11 +20,11 @@ After pausing, setup verifies the selected binary and the reviewed profile hash 
 
 ## Check for Kanata updates
 
-**General → Kanata Components → Check for Kanata updates** is on by default. Turn it off to stop checks and dismiss update alerts. The setting persists across launches. Turning it back on starts a fresh check on the next polling cycle.
+**Automatically check for Kanata updates** is on by default. Turning it off stops background checks and dismisses alerts, but you can still check manually and act on the result in Settings. Existing engine preferences are preserved. Automatic GUI and driver checks default to off so upgrading does not add network requests.
 
 For a verified Kanata installation, the GUI checks [official Kanata releases](https://github.com/jtroo/kanata/releases) in the background at launch and every six hours, retrying after 15 minutes on failure. It compares the installed release tag, not the picker selection, with the highest stable version. The check sends no config or installed version to GitHub. Discovery does not install anything or change the pinned catalog.
 
-Use **Check for Updates** under **Kanata engine** to check now. When checks find a newer stable release, **Update...** appears in both the app menu and the menu bar icon’s menu. The icon also shows a red dot, and the Dock shows a badge. Selecting the notification or either menu item opens **General → Kanata Components**. **Ignore This Version** hides that offer across launches. Expand **Ignored Versions** and choose **Reset Ignored Versions** to restore offers without repeating an already delivered alert.
+Use **Check for Updates** under **Kanata engine** to check now. With automatic checks enabled, a newer stable release adds **Update...** to both the app menu and the menu bar icon’s menu. The icon also shows a red dot, and the Dock shows a badge. Selecting the notification or either menu item opens **General → Kanata Components**. **Ignore This Version** hides that offer across launches. Expand **Ignored Versions** and choose **Reset Ignored Versions** to restore offers without repeating an already delivered alert.
 
 If a check finds newer prereleases, **Prereleases** lists links to their GitHub release notes, even when there’s no stable update. Opening a link doesn’t select, download or install a version. Prereleases never trigger update alerts.
 

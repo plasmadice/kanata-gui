@@ -1,15 +1,64 @@
 import AppKit
 import UserNotifications
 
+enum UpdateComponent: CaseIterable { case gui, engine, driver }
+enum UpdateResult: Equatable {
+    case idle, checking, current, available(String), failed(String)
+}
+
+/// Start adapters must return immediately and report each outcome on the main actor.
+/// The real offer (including download identity) remains with its original service.
+@MainActor final class UpdateCoordinator: ObservableObject {
+    @Published private(set) var results: [UpdateComponent: UpdateResult] = [:]
+    private var due: [UpdateComponent: TimeInterval] = [:]
+    private let start: (UpdateComponent) -> Void
+
+    init(start: @escaping (UpdateComponent) -> Void) { self.start = start }
+
+    func check(_ component: UpdateComponent) {
+        guard results[component] != .checking else { return }
+        results[component] = .checking
+        start(component)
+    }
+
+    func checkAll() {
+        for component in UpdateComponent.allCases { check(component) }
+    }
+
+    func report(_ component: UpdateComponent, _ result: UpdateResult,
+                now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if component != .engine {
+            if case .failed = result { due[component] = now + 15 * 60 }
+            else { due[component] = now + 6 * 3600 }
+        }
+        if results[component] != result { results[component] = result }
+    }
+
+    // The Rust tick owns engine cadence, cancellation and the legacy update_checks key.
+    func schedule(_ prefs: UpdatePreferences, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if prefs.guiAutomatic && now >= due[.gui, default: 0] { check(.gui) }
+        if prefs.driverAutomatic && now >= due[.driver, default: 0] { check(.driver) }
+    }
+}
+
 struct UpdatePreferences {
     private let store: UserDefaults
     private static let key = "IgnoredKanataVersions"
+    // Both were manual-only before these keys existed. Engine stays in settings.json.
+    var guiAutomatic: Bool {
+        didSet { store.set(guiAutomatic, forKey: "GUIAutomaticChecks") }
+    }
+    var driverAutomatic: Bool {
+        didSet { store.set(driverAutomatic, forKey: "DriverAutomaticChecks") }
+    }
     var ignored: [String] {
         didSet { store.set(ignored, forKey: Self.key) }
     }
 
     init(_ store: UserDefaults = .standard) {
         self.store = store
+        guiAutomatic = store.bool(forKey: "GUIAutomaticChecks")
+        driverAutomatic = store.bool(forKey: "DriverAutomaticChecks")
         ignored = store.stringArray(forKey: Self.key) ?? []
     }
 
@@ -32,6 +81,10 @@ struct UpdatePreferences {
     func didNotify(_ version: String) { store.set(version, forKey: Self.notified) }
 
     mutating func reset() {
+        guiAutomatic = false
+        driverAutomatic = false
+        store.removeObject(forKey: "GUIAutomaticChecks")
+        store.removeObject(forKey: "DriverAutomaticChecks")
         ignored = []
         store.removeObject(forKey: Self.key)
         store.removeObject(forKey: Self.notified)

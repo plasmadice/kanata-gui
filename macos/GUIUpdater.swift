@@ -129,8 +129,11 @@ struct GUIRelease {
 
     var busy: Bool { confirming || phase == .checking || phase == .downloading || phase == .installing }
 
-    func check() {
-        guard !busy, backup == nil else { return }
+    func check(completion: @escaping (Phase) -> Void = { _ in }) {
+        guard !busy, backup == nil else {
+            completion(.failed("Finish the current GUI update first."))
+            return
+        }
         offer = nil
         phase = .checking
         Task {
@@ -138,6 +141,7 @@ struct GUIRelease {
                 offer = try await lookup(GUIVersion(installed))
                 phase = offer.map { .available($0.version.text) } ?? .current
             } catch { phase = .failed(error.localizedDescription) }
+            completion(phase)
         }
     }
 
