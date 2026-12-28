@@ -262,7 +262,7 @@ private extension Agent {
                 precondition(exists("confirmed") == (response == .alertSecondButtonReturn))
             }
             let payload = try JSONDecoder().decode([String:String].self, from: Data(contentsOf: URL(fileURLWithPath: "confirmed")))
-            precondition(payload == ["version":"1.13.0", "variant":"Standard", "driver":"9.0.0", "approval":""])
+            precondition(payload == ["version":"1.13.0", "variant":"Standard", "driver":"9.1.0", "approval":""])
             send("tick")
             send("updateChecks", "false")
             for menu in [NSApp.mainMenu!.items[0].submenu!, item.menu!] {

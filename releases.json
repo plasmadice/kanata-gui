@@ -51,6 +51,11 @@
   ],
   "drivers": [
     {
+      "version": "9.1.0",
+      "sha": "09a649b8e9ff942ad8ca814f88b5f44fc4c6b8f760de10a4fc093262093a3409",
+      "protocol": 7
+    },
+    {
       "version": "9.0.0",
       "sha": "854caad5ccd5bbcd06614bb7421b2202f328816cc3a14cb0a7fbb80c680fcc24",
       "protocol": 7
