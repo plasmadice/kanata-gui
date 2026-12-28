@@ -113,6 +113,7 @@ private extension Agent {
     func probe(_ phase: String, _ suite: String) throws {
         let store = UserDefaults(suiteName: suite)!
         updates = UpdatePreferences(store)
+        checkDriver = { throw GUIUpdateError("Fixture offline") }
         let alerts = notificationCenter!
         func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: name) }
         func write(_ file: String, _ value: String) { try! value.write(toFile: file, atomically: true, encoding: .utf8) }
@@ -145,7 +146,7 @@ private extension Agent {
         }
         func blocked() {
             let before = count()
-            for action in ["tick", "onboarding", "wake", "tick", "checkKanataUpdate"] { act(action); check("disabled") }
+            for action in ["tick", "onboarding", "wake", "tick"] { act(action); check("disabled") }
             precondition(count() == before && alerts.titles.isEmpty && alerts.prompts == 0)
         }
         let before = count()
@@ -227,22 +228,48 @@ private extension Agent {
             store.synchronize()
             print("PASS: legacy startup, mixed feed, only stable alert and menus")
         case "restart":
+            precondition(!updates.guiAutomatic && !updates.driverAutomatic)
             check("upToDate", previews: 1)
             precondition(count() == before + 1 && alerts.titles.isEmpty && alerts.prompts == 0)
             guard !exists("delivered") else { print("FAIL: previous stable alert survived preview-only restart"); exit(1) }
             act("updateChecks", "false"); blocked()
+            updates.driverAutomatic = true
+            store.synchronize()
             print("PASS: preview only, no promotion, prior alert dismissed, runtime disable")
         case "disabled":
+            precondition(updates.driverAutomatic && !updates.guiAutomatic)
+            wait { coordinator.results[.driver] == .failed("Fixture offline") }
+            precondition(guiUpdater.phase == .idle)
+            updates.driverAutomatic = false
             check("disabled"); blocked(); precondition(count() == before && !exists("delivered"))
             act("updateChecks", "true"); check("unchecked")
             write("feed", "late"); act("tick"); check("checking"); wait { exists("started") }
             act("updateChecks", "false"); check("disabled"); write("resume", "yes"); wait { exists("finished") }
             blocked(); precondition(count() == before + 1)
+            write("feed", "stable")
+            coordinator.checkAll(); coordinator.checkAll()
+            drain(); settle()
+            wait { coordinator.results[.gui] == .current }
+            precondition(coordinator.results[.engine] == .available("1.13.0"))
+            precondition(coordinator.results[.driver] == .failed("Fixture offline"))
+            precondition(!state!.kanataUpdate.enabled && count() == before + 2)
+            precondition(actionableVersion == "1.13.0")
+            precondition(alerts.prompts == 0 && offeredVersion == nil)
+            checkDriver = { "9.0.0" }
+            coordinator.check(.driver)
+            wait { coordinator.results[.driver] == .available("9.0.0") }
+            precondition(count() == before + 2 && !state!.kanataUpdate.enabled)
+            act("updateChecks", "false")
             act("updateChecks", "true"); check("unchecked")
             write("feed", "current"); act("tick"); settle(); check("upToDate")
-            precondition(count() == before + 2)
-            print("PASS: disabled launch + wake + manual: zero requests; late page discarded, no pagination; fresh check current")
+            precondition(count() == before + 3)
+            updates.guiAutomatic = true
+            store.synchronize()
+            print("PASS: disabled launch + wake quiet; late page discarded; manual check-all dedup and partial failure; fresh check current")
         case "enabled":
+            precondition(updates.guiAutomatic && !updates.driverAutomatic)
+            wait { coordinator.results[.gui] == .current }
+            precondition(coordinator.results[.driver] == nil)
             check("available"); precondition(count() == before + 1)
             write("feed", "failed"); act("checkKanataUpdate"); settle(); check("failed")
             precondition(!state!.kanataUpdate.error.isEmpty)

@@ -96,6 +96,52 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     private let guide = PermissionPanel()
     private let permissionWatch = PermissionWatch()
     let guiUpdater = GUIUpdater()
+    lazy var coordinator = UpdateCoordinator { [weak self] in self?.startCheck($0) }
+    // Adapter returns a compatible version, nil for current, or throws on failure.
+    // Keep the verified offer and all installation actions in the driver service.
+    var checkDriver: () async throws -> String? = {
+        throw GUIUpdateError("Driver update checking is unavailable.")
+    }
+    private var engineCheckQueued = false
+
+    private func startCheck(_ component: UpdateComponent) {
+        switch component {
+        case .gui:
+            guiUpdater.check { [weak self] phase in
+                switch phase {
+                case .available(let version): self?.coordinator.report(.gui, .available(version))
+                case .current: self?.coordinator.report(.gui, .current)
+                case .failed(let error): self?.coordinator.report(.gui, .failed(error))
+                default: self?.coordinator.report(.gui, .failed("GUI check interrupted."))
+                }
+            }
+        case .engine:
+            guard !quitting else { coordinator.report(.engine, .failed("Quitting.")); return }
+            engineCheckQueued = true
+            send("checkKanataUpdate")
+        case .driver:
+            Task {
+                do {
+                    let version = try await checkDriver()
+                    coordinator.report(.driver, version.map(UpdateResult.available) ?? .current)
+                } catch { coordinator.report(.driver, .failed(error.localizedDescription)) }
+            }
+        }
+    }
+
+    private func reportEngine(_ update: Snapshot.KanataUpdate) {
+        guard !engineCheckQueued else { return } // Ignore ticks queued before a manual request.
+        let result: UpdateResult
+        switch update.status {
+        case "checking": result = .checking
+        case "upToDate": result = .current
+        case "available": result = update.latest.map { .available($0.version) } ?? .failed("Missing release.")
+        case "failed": result = .failed(update.error)
+        case "notInstalled": result = .failed("Set up Kanata before checking for updates.")
+        default: result = .idle
+        }
+        coordinator.report(.engine, result)
+    }
     func applicationWillTerminate(_ notification: Notification) {
         permissionWatch.stop()
         guiUpdater.applicationWillTerminate()
@@ -318,10 +364,15 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier { await showUpdates() }
     }
 
+    // Manual results remain actionable in Settings without opting into alerts.
+    var actionableVersion: String? {
+        guard !disablingUpdates, let update = state?.kanataUpdate, update.status == "available" else { return nil }
+        return updates.offer(update.latest?.version)
+    }
+
     private func updateOffer(firstSnapshot: Bool = false) {
         let update = state?.kanataUpdate
-        let latest = !disablingUpdates && update?.enabled == true && update?.status == "available" ? update?.latest : nil
-        let version = updates.offer(latest?.version)
+        let version = update?.enabled == true ? actionableVersion : nil
         // Notification Center can still hold a previous launch’s offer.
         guard firstSnapshot || version != offeredVersion else { return }
         offeredVersion = version
@@ -404,7 +455,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
         // Tab reads, like onboarding, must not spin/disable the whole form or
         // dismiss feedback. Explicit Refresh still uses the normal busy state.
         let tabRead = value == "tab" && (action == "refresh" || action == "logs")
-        let automatic = tabRead || action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
+        if action == "tick", !quitting, progress == nil { coordinator.schedule(updates) }
+        let automatic = tabRead || action == "checkKanataUpdate" || action == "tick" || action == "wake" || action == "onboarding" || action == "permissionLoss"
         if !automatic {
             guard progress == nil else { return }
             progress = ["applyComponents": "Pausing and applying selection…", "install": "Preparing and installing…", "offboard": "Removing components…",
@@ -426,11 +478,13 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
             let result = Result { try request(action, value) }
             DispatchQueue.main.async { [self] in
                 pending -= 1
+                if action == "checkKanataUpdate" { engineCheckQueued = false }
                 if !automatic { progress = nil }
                 if action == "updateChecks" { disablingUpdates = false }
                 let first = state == nil
                 switch result {
                 case .success(let next):
+                    reportEngine(next.kanataUpdate)
                     if next.error.isEmpty && window?.isVisible == true && (action == "input" || action == "access") {
                         guide.present(file: URL(fileURLWithPath: "/Library/KanataGUI/kanata"),
                                       pane: action == "input" ? "Input Monitoring" : "Accessibility")
@@ -478,6 +532,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
                         else if next.selected { send("review") }
                     }
                 case .failure(let error):
+                    if !engineCheckQueued { coordinator.report(.engine, .failed(error.localizedDescription)) }
                     state = nil
                     failure = "Couldn’t read Kanata’s status. \(error.localizedDescription)"
                 }
@@ -568,7 +623,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     }
 
     func installStagedKanata(_ snapshot: Snapshot) {
-        guard let stage = snapshot.kanataStage, stage.version == offeredVersion,
+        guard let stage = snapshot.kanataStage, stage.version == actionableVersion,
               stage.variant == snapshot.variant else { failure = "Download the current update first."; return }
         if snapshot.variant == "cmd_allowed" { send("reviewKanata") }
         else { confirm(snapshot, removing: false, updating: true) }
@@ -640,7 +695,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
             }
             if let candidate {
                 let selection = ["version": engine, "driver": driver, "variant": kind, "approval": snapshot.reviewHash ?? ""]
-                guard self.offeredVersion == candidate.version, self.state?.kanataStage == candidate,
+                guard self.actionableVersion == candidate.version, self.state?.kanataStage == candidate,
                       let data = try? JSONEncoder().encode(selection) else {
                     self.failure = "The staged update changed. Review it again."
                     return
@@ -798,10 +853,10 @@ private struct SettingsView: View {
 
     @ViewBuilder private func kanataRelease(_ s: Snapshot) -> some View {
         let update = s.kanataUpdate
-        Toggle("Check for Kanata updates", isOn: binding(update.enabled, "updateChecks"))
+        Toggle("Automatically check for Kanata updates", isOn: binding(update.enabled, "updateChecks"))
             .id("engineUpdates")
-        Button(update.status == "failed" ? "Retry" : "Check for Updates") { agent.send("checkKanataUpdate") }
-            .disabled(!update.enabled || update.status == "checking" || update.status == "notInstalled")
+        Button(update.status == "failed" ? "Retry" : "Check for Updates") { agent.coordinator.check(.engine) }
+            .disabled(update.status == "checking" || update.status == "notInstalled")
         if update.status == "checking" {
             ProgressView("Checking for Kanata updates…").controlSize(.small)
         } else if update.status == "failed" {
@@ -824,7 +879,7 @@ private struct SettingsView: View {
                 } else {
                     if let error = update.downloadError {
                         Text(error).textSelection(.enabled)
-                    } else if agent.offeredVersion == release.version {
+                    } else if agent.actionableVersion == release.version {
                         stagedActions(s, release: release, ready: ready)
                     }
                     Button("Ignore This Version") { agent.updates.ignored.append(release.version) }
@@ -837,7 +892,7 @@ private struct SettingsView: View {
                 Button("Reset Ignored Versions") { agent.updates.ignored.removeAll() }
             }
         }
-        if update.enabled && !update.prereleases.isEmpty {
+        if !update.prereleases.isEmpty {
             Text("Prereleases").font(.subheadline.bold())
             ForEach(update.prereleases, id: \.version) { release in
                 if let url = URL(string: release.changelog) {
@@ -1130,9 +1185,9 @@ private struct SettingsView: View {
         case .checking, .downloading, .installing:
             ProgressView().controlSize(.small).accessibilityLabel("Kanata GUI update in progress")
         case .failed:
-            Button("Try Again") { gui.check() }.accessibilityLabel("Try Again to Check for Kanata GUI Updates")
+            Button("Try Again") { agent.coordinator.check(.gui) }.accessibilityLabel("Try Again to Check for Kanata GUI Updates")
         case .idle, .current:
-            Button("Check for Updates") { gui.check() }.accessibilityLabel("Check for Updates to Kanata GUI")
+            Button("Check for Updates") { agent.coordinator.check(.gui) }.accessibilityLabel("Check for Updates to Kanata GUI")
         }
     }
 

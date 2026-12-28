@@ -2,12 +2,50 @@ import AppKit
 import UserNotifications
 
 @main struct UpdateTests {
-    static func main() {
+    @MainActor static func main() {
         let suite = "dev.kanata-gui.updates-test.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
         func reload() -> UpdatePreferences { UpdatePreferences(UserDefaults(suiteName: suite)!) }
         var prefs = reload()
+        precondition(!prefs.guiAutomatic && !prefs.driverAutomatic)
+        prefs.guiAutomatic = true
+        precondition(reload().guiAutomatic && !reload().driverAutomatic)
+        prefs.driverAutomatic = true
+        prefs.guiAutomatic = false
+        precondition(!reload().guiAutomatic && reload().driverAutomatic)
+        prefs.reset()
+        precondition(!reload().guiAutomatic && !reload().driverAutomatic)
+        print("PASS: manual-only defaults, independent persistence and removal")
+        var starts: [UpdateComponent] = []
+        let checks = UpdateCoordinator { starts.append($0) }
+        checks.schedule(prefs, now: 0)
+        precondition(starts.isEmpty)
+        prefs.driverAutomatic = true
+        checks.schedule(prefs, now: 1)
+        checks.schedule(prefs, now: 2)
+        precondition(starts == [.driver])
+        checks.report(.driver, .failed("offline"), now: 2)
+        prefs.guiAutomatic = true
+        checks.schedule(prefs, now: 3)
+        checks.report(.gui, .current, now: 4)
+        checks.schedule(prefs, now: 901)
+        precondition(starts == [.driver, .gui])
+        checks.schedule(prefs, now: 902)
+        precondition(starts == [.driver, .gui, .driver])
+        checks.report(.driver, .available("9"), now: 903)
+        prefs.driverAutomatic = false
+        checks.schedule(prefs, now: 30000)
+        precondition(starts == [.driver, .gui, .driver, .gui])
+        checks.report(.gui, .current, now: 30001)
+        prefs.reset()
+        for component in UpdateComponent.allCases {
+            checks.check(component)
+            precondition(starts.last == component && checks.results[component] == .checking)
+        }
+        checks.checkAll()
+        precondition(starts.count == 7)
+        print("PASS: independent clocks, retry, manual bypass and coalescing")
         let version = "1.13.0"
         precondition(prefs.offer(version) == version)
         prefs.ignored.append(version)
