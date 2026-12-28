@@ -718,6 +718,8 @@ private struct SettingsView: View {
 
     private var componentsLocked: Bool { gui.busy || gui.backup != nil }
     @State private var confirmCapture = false
+    @State private var engineExpanded = false
+    @State private var driverExpanded = false
     @State private var login = SMAppService.mainApp.status
     @State private var loginError = ""
     @AppStorage("stopOnQuit") private var stopOnQuit = false
@@ -763,7 +765,11 @@ private struct SettingsView: View {
                     }
                     .formStyle(.grouped).disabled(agent.progress != nil)
                     .onChange(of: agent.revealEngineUpdates, initial: true) { _, requested in
-                        guard requested else { return }
+                        if requested { engineExpanded = true }
+                    }
+                    // Wait for the update row to enter the form before scrolling to it.
+                    .onChange(of: agent.revealEngineUpdates && engineExpanded, initial: true) { _, ready in
+                        guard ready else { return }
                         reader.scrollTo("engineUpdates", anchor: .top)
                         agent.revealEngineUpdates = false
                     }
@@ -970,7 +976,7 @@ private struct SettingsView: View {
             Text("Choose either release first. Kanata keeps the other selection if it’s compatible.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             let engine = s.installedEngine.isEmpty ? "" : "\(s.installedEngine) (\(s.installedVariant))"
-            component("Kanata engine", installed: engine) {
+            component("Kanata engine", installed: engine, isExpanded: $engineExpanded) {
                 releasePicker(s, driver: false)
                 Picker("Kanata binary", selection: binding(s.variant, "variant")) {
                     Text("Standard").tag("Standard")
@@ -982,7 +988,7 @@ private struct SettingsView: View {
                 }
                 kanataRelease(s)
             }
-            component("Virtual keyboard driver", installed: s.installedDriver) {
+            component("Virtual keyboard driver", installed: s.installedDriver, isExpanded: $driverExpanded) {
                 releasePicker(s, driver: true)
                 HStack {
                     mark(s.extension, "Driver extension", s.extension
@@ -1034,10 +1040,22 @@ private struct SettingsView: View {
     }
 
     @ViewBuilder private func component<Content: View>(_ title: String, installed: String,
+                                                       isExpanded: Binding<Bool>? = nil,
                                                        @ViewBuilder controls: () -> Content) -> some View {
-        LabeledContent(title, value: installed.isEmpty ? "Not detected" : "Installed: \(installed)")
+        let heading = LabeledContent(title, value: installed.isEmpty ? "Not detected" : "Installed: \(installed)")
             .font(.headline).accessibilityAddTraits(.isHeader)
-        controls().padding(.leading, 16)
+        if let isExpanded {
+            let content = controls()
+            DisclosureGroup(isExpanded: isExpanded) {
+                content
+            } label: {
+                heading.contentShape(Rectangle())
+                    .onTapGesture { withAnimation { isExpanded.wrappedValue.toggle() } }
+            }
+        } else {
+            heading
+            controls().padding(.leading, 16)
+        }
     }
 
     private func releasePicker(_ s: Snapshot, driver: Bool) -> some View {
