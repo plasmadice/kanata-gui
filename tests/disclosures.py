@@ -100,7 +100,7 @@ replace_body('static func main()', r'''
                                                      y:host.bounds.height*(1-r.boundingBox.midY)))
             }
             let labels = rows.map(\.0).joined(separator:"|")
-            for label in [e,d,"Installed: 1","Installed: 2","Your Config","Privacy & Security","Startup","Icons","Application"] {
+            for label in [e,d,"Installed: 1","Installed: 2","Your Config","Privacy & Security","Startup","Icons","Updates"] {
                 require(labels.contains(label), label)
             }
             for label in ["TestEngine","Kanata release","Kanata binary"] {
@@ -109,7 +109,12 @@ replace_body('static func main()', r'''
             for label in ["TestDriver","Driver release","Driver extension","Driver helper","Extensions","Refresh"] {
                 require(labels.contains(label) == driver, label)
             }
-            require(point(d).y-point(e).y > (engine ? 100 : 30), "engine spacing")
+            require(point(d).y-point(e).y > 30, "engine spacing")
+            if engine {
+                for label in ["Kanata release", "Kanata binary"] {
+                    require(point(e).y < point(label).y && point(label).y < point(d).y, "nested engine row")
+                }
+            }
             require(point("Privacy & Security").y-point(d).y > (driver ? 100 : 30), "driver spacing")
             require(!labels.contains("Check for Kanata updates"), "legacy update switch")
             print("PASS engine",engine,"driver",driver,"header positions",point(e).y,point(d).y)

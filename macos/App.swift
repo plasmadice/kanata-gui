@@ -541,6 +541,9 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
                     if !automatic || first || action == "permissionLoss" || (next.lostGrant != state?.lostGrant && !next.lostGrant.isEmpty) || (!next.error.isEmpty && next.error != state?.error) { failure = next.error }
                     if !automatic || first || (!next.notice.isEmpty && next.notice != state?.notice) { notice = next.notice }
                     if next.error.isEmpty && (next.change != nil || next.reviewHash != nil) {
+                        // This branch skips the normal refresh below. Cancel sends no
+                        // follow-up request, so don't leave the menu stuck on Updating…
+                        updateMenu()
                         confirm(next, removing: false, updating: action == "reviewKanata")
                         return
                     }
