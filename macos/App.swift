@@ -434,11 +434,13 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
             row.target = self
             row.isEnabled = enabled && selector != nil
         }
+        add(state?.control ?? "Resume", #selector(toggle), enabled: state?.canToggle == true && progress == nil)
+        add("Kanata GUI \(guiUpdater.installed)", nil)
+        add("Check for updates", #selector(checkEnabledUpdates), enabled: progress == nil)
+        menu.addItem(.separator())
         add(title, nil)
         if !failure.isEmpty { add("View Error…", #selector(showSettings)) }
-        menu.addItem(.separator())
-        add(state?.control ?? "Resume", #selector(toggle), enabled: state?.canToggle == true && progress == nil)
-        add("Open Config", #selector(openConfig), "o", enabled: state?.config.isEmpty == false && progress == nil)
+        add("Open Config", #selector(openConfig), enabled: state?.config.isEmpty == false && progress == nil)
         menu.addItem(.separator())
         add("Settings…", #selector(showSettings), ",")
         if offeredVersion != nil { add("Update...", #selector(showUpdates)) }
