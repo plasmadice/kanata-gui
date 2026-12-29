@@ -12,6 +12,10 @@ New installations recommend stable Kanata 1.13.0 with driver 9.1.0 (protocol 7).
 
 At the bottom of General, each component has its own **Automatically check for updates** checkbox. **Check for Updates** checks that row. **Check for All Updates** checks all three, even rows with automatic checks turned off. These checks do not install anything. If one check fails, the other results are still available.
 
+The menu bar’s **Check for updates** checks only rows with automatic checks turned on. It opens General → Updates and shows progress and results for those rows, including any errors. With all three off, it makes no update requests. Use **Check for All Updates** in Settings to override the switches. Neither action downloads or installs an update.
+
+For menu integration, call `Agent.checkEnabledUpdates()` on the main actor (no arguments or return value). It reads `updates.guiAutomatic`, `state.kanataUpdate.enabled` and `updates.driverAutomatic` at invocation, then returns without waiting for network results. `UpdateCoordinator.checkEnabled(_:engine:)` shares in-flight checks with Settings and publishes results for the live summary. No extra timer, notification permission or installation callback is needed.
+
 ## Virtual keyboard driver checks
 
 The package version comes from `pkgutil --pkg-info org.pqrs.Karabiner-DriverKit-VirtualHIDDevice`, not the selected version or the extension version. The [9.1.0 metadata](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/blob/v9.1.0/version.json) lists extension 1.8.0 and client protocol 7. A check only reads the official GitHub releases and local status. It offers the newest stable package matching the installed engine protocol **and** the embedded catalog, never an unreviewed download. Protocol 5 stays on 6.2.0. For unlisted versions, update Kanata GUI; for missing receipts, mismatched selections or unavailable helpers, inspect Kanata Components before proceeding. Do not overwrite a shared installation.

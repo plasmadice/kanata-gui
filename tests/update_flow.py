@@ -294,6 +294,16 @@ private extension Agent {
             wait { panel.attachedSheet == nil }; render(); drain()
             precondition(state!.driver == "9.0.0" && values() == expected)
             print("PASS: Check for All Updates, compatible driver offer, Update Driver and Cancel")
+            updates.guiAutomatic = false
+            tab = "Offboarding"; render(); drain()
+            checkEnabledUpdates(); render(); drain()
+            precondition(tab == "Onboarding" && !revealMenuUpdates)
+            precondition(coordinator.menuSummary!.contains("No components"))
+            precondition(descendants(panel.contentView!).compactMap { $0 as? NSScrollView }
+                .contains { $0.contentView.bounds.minY > 0 })
+            updates.guiAutomatic = true; render()
+            precondition(coordinator.menuSummary == nil, "Stale disabled summary after enabling GUI")
+            print("PASS: empty selection opens General at Updates and clears on preference change")
         case "restart":
             precondition(!updates.guiAutomatic && !updates.driverAutomatic)
             check("upToDate", previews: 1)
@@ -341,7 +351,11 @@ private extension Agent {
             wait { coordinator.results[.gui] == .current }
             precondition(coordinator.results[.driver] == nil)
             check("available"); precondition(count() == before + 1)
-            write("feed", "failed"); act("checkKanataUpdate"); settle(); check("failed")
+            write("feed", "failed"); checkEnabledUpdates()
+            precondition(coordinator.results[.gui] == .checking && coordinator.results[.engine] == .checking)
+            drain(); settle(); check("failed")
+            wait { coordinator.results[.gui] == .current }
+            precondition(coordinator.results[.driver] == nil && coordinator.menuSummary!.contains("check failed"))
             precondition(!state!.kanataUpdate.error.isEmpty)
             write("feed", "mixed"); act("checkKanataUpdate"); settle(); check("available", previews: 1)
             precondition(count() == before + 3 && alerts.prompts == 0 && alerts.titles.isEmpty)

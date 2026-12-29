@@ -21,6 +21,44 @@ enum UpdateResult: Equatable {
         start(component)
     }
 
+    @Published private var menuComponents: [UpdateComponent]?
+
+    func clearMenuSummary() { menuComponents = nil }
+
+    func checkEnabled(_ prefs: UpdatePreferences, engine: Bool) {
+        let enabled = UpdateComponent.allCases.filter { component in
+            switch component {
+            case .gui: return prefs.guiAutomatic
+            case .engine: return engine
+            case .driver: return prefs.driverAutomatic
+            }
+        }
+        menuComponents = enabled
+        for component in enabled { check(component) }
+    }
+
+    var menuSummary: String? {
+        guard let menuComponents else { return nil }
+        guard !menuComponents.isEmpty else {
+            return "No components enabled. Turn on automatic checks below or choose Check for All Updates."
+        }
+        return menuComponents.map { component in
+            let name: String
+            switch component {
+            case .gui: name = "Kanata GUI"
+            case .engine: name = "Kanata engine"
+            case .driver: name = "Virtual keyboard driver"
+            }
+            switch results[component] ?? .idle {
+            case .checking: return "\(name): Checking…"
+            case .current: return "\(name): up to date"
+            case .idle: return "\(name): not checked"
+            case .available(let version): return "\(name): \(version) available"
+            case .failed(let reason): return "\(name): check failed — \(reason)"
+            }
+        }.joined(separator: "\n")
+    }
+
     func checkAll() {
         for component in UpdateComponent.allCases { check(component) }
     }

@@ -99,6 +99,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
     @Published var library = ConfigLibrary()
     @Published var tab = "Onboarding"
     @Published var revealEngineUpdates = false
+    @Published var revealMenuUpdates = false
     private let guide = PermissionPanel()
     private let permissionWatch = PermissionWatch()
     let guiUpdater = GUIUpdater()
@@ -322,6 +323,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate, UN
         }
         releaseSettings = release
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: release)
+    }
+
+    @objc func checkEnabledUpdates() {
+        guard !quitting else { return }
+        coordinator.checkEnabled(updates, engine: !disablingUpdates && state?.kanataUpdate.enabled == true)
+        tab = "Onboarding"
+        revealMenuUpdates = true
+        showSettings()
     }
 
     @objc private func showUpdates() {
@@ -784,6 +793,11 @@ private struct SettingsView: View {
                         reader.scrollTo("engineUpdates", anchor: .top)
                         agent.revealEngineUpdates = false
                     }
+                    .onChange(of: agent.revealMenuUpdates, initial: true) { _, requested in
+                        guard requested else { return }
+                        reader.scrollTo("menuUpdates", anchor: .top)
+                        agent.revealMenuUpdates = false
+                    }
                 }
             } else {
                 Spacer()
@@ -1189,6 +1203,12 @@ private struct SettingsView: View {
 
     private func updatesSection(_ s: Snapshot) -> some View {
         Section("Updates") {
+            if let summary = checks.menuSummary {
+                Text(summary).fixedSize(horizontal: false, vertical: true).id("menuUpdates")
+                    .onChange(of: [agent.updates.guiAutomatic, s.kanataUpdate.enabled, agent.updates.driverAutomatic]) {
+                        checks.clearMenuSummary()
+                    }
+            }
             updateRow(.gui, "Kanata GUI", installed: installedGUIVersion, automatic: $agent.updates.guiAutomatic) {
                 guiStatus.font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("guiUpdateStatus")
