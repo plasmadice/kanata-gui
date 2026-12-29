@@ -296,7 +296,10 @@ private extension Agent {
             print("PASS: Check for All Updates, compatible driver offer, Update Driver and Cancel")
             updates.guiAutomatic = false
             tab = "Offboarding"; render(); drain()
-            checkEnabledUpdates(); render(); drain()
+            let menu = item.menu!
+            precondition(progress == nil && menu.items[2].isEnabled && menu.items.last!.isEnabled,
+                         "Cancel must restore the dropdown after driver review")
+            menu.performActionForItem(at: 2); render(); drain()
             precondition(tab == "Onboarding" && !revealMenuUpdates)
             precondition(coordinator.menuSummary!.contains("No components"))
             precondition(descendants(panel.contentView!).compactMap { $0 as? NSScrollView }
@@ -351,7 +354,7 @@ private extension Agent {
             wait { coordinator.results[.gui] == .current }
             precondition(coordinator.results[.driver] == nil)
             check("available"); precondition(count() == before + 1)
-            write("feed", "failed"); checkEnabledUpdates()
+            write("feed", "failed"); item.menu!.performActionForItem(at: 2)
             precondition(coordinator.results[.gui] == .checking && coordinator.results[.engine] == .checking)
             drain(); settle(); check("failed")
             wait { coordinator.results[.gui] == .current }
