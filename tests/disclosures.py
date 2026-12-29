@@ -30,6 +30,7 @@ replace_body('static func main()', r'''
                 recommended:"", kanataStage:nil, change:nil, reviewHash:nil, profileReview:nil,
                 kanataUpdate:.init(enabled:enabled, installed:"1", status:"idle", error:"",
                                    downloadError:nil, latest:nil, prereleases:[]),
+                driverUpdate:.init(checking:false, checked:false, installed:"2", notice:"", available:nil, error:nil),
                 engines:["TestEngine"], drivers:["TestDriver"], interval:1, watch:false, reload:false,
                 autoStart:false, logs:[], report:"", capture:false, selected:false, native:[],
                 listError:"", saveToken:"", devices:[])
@@ -87,13 +88,7 @@ replace_body('static func main()', r'''
             print("Unreachable", label); exit(1)
         }
         let e = "Kanata engine", d = "Virtual keyboard driver"
-        func views(_ view:NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-        func updateSwitch() -> NSSwitch? {
-            views(host).compactMap { $0 as? NSSwitch }.first {
-                abs($0.convert($0.bounds,to:host).midY-point("Check for Kanata updates").y)<6
-            }
-        }
-        func check(_ engine:Bool, _ driver:Bool, enabled:Bool = true) {
+        func check(_ engine:Bool, _ driver:Bool) {
             wait()
             let rep = host.bitmapImageRepForCachingDisplay(in:host.bounds)!
             host.cacheDisplay(in:host.bounds,to:rep)
@@ -108,7 +103,7 @@ replace_body('static func main()', r'''
             for label in [e,d,"Installed: 1","Installed: 2","Your Config","Privacy & Security","Startup","Icons","Application"] {
                 require(labels.contains(label), label)
             }
-            for label in ["TestEngine","Kanata release","Kanata binary","Check for Kanata updates"] {
+            for label in ["TestEngine","Kanata release","Kanata binary"] {
                 require(labels.contains(label) == engine, label)
             }
             for label in ["TestDriver","Driver release","Driver extension","Driver helper","Extensions","Refresh"] {
@@ -116,7 +111,7 @@ replace_body('static func main()', r'''
             }
             require(point(d).y-point(e).y > (engine ? 100 : 30), "engine spacing")
             require(point("Privacy & Security").y-point(d).y > (driver ? 100 : 30), "driver spacing")
-            if engine { require(updateSwitch()?.state == (enabled ? .on : .off), "update value") }
+            require(!labels.contains("Check for Kanata updates"), "legacy update switch")
             print("PASS engine",engine,"driver",driver,"header positions",point(e).y,point(d).y)
         }
         check(false,false)
@@ -127,19 +122,16 @@ replace_body('static func main()', r'''
         space(d); check(false,true)
         click(e,x:300); check(true,true)
         require(agent.events.isEmpty,"disclosure triggered an action")
-        click("Extensions"); click("Refresh"); click("Check for Updates")
-        updateSwitch()!.performClick(nil); wait()
-        require(agent.events == ["extensions:","refresh:","checkKanataUpdate:","updateChecks:false"],"nested actions")
+        click("Extensions"); click("Refresh")
+        require(agent.events == ["extensions:","refresh:"],"nested actions")
+        // Update checks now live outside both disclosures (see update_flow.py).
         publish(false)
-        check(true,true,enabled:false)
-        click(d,x:35); check(true,false,enabled:false)
+        check(true,true)
+        click(d,x:35); check(true,false)
         click(e); check(false,false)
-        agent.revealEngineUpdates = true
-        check(true,false,enabled:false)
-        require(!agent.revealEngineUpdates,"reveal not consumed")
-        click(d); check(true,true,enabled:false)
-        click("Refresh"); updateSwitch()!.performClick(nil); wait()
-        require(agent.events.suffix(2) == ["refresh:","updateChecks:true"],"actions after reopen")
+        click(d); check(false,true)
+        click("Refresh")
+        require(agent.events == ["extensions:","refresh:","refresh:"],"actions after reopen")
         print("PASS dispatch",agent.events)
         exit(0)''')
 start = src.index('{', src.index('private func request(')) + 1
