@@ -46,6 +46,41 @@ import UserNotifications
         checks.checkAll()
         precondition(starts.count == 7)
         print("PASS: independent clocks, retry, manual bypass and coalescing")
+        for mask in 0..<8 {
+            prefs.guiAutomatic = mask & 1 != 0
+            prefs.driverAutomatic = mask & 4 != 0
+            var launched: [UpdateComponent] = []
+            let menu = UpdateCoordinator { launched.append($0) }
+            menu.report(.driver, .available("stale"))
+            menu.checkEnabled(prefs, engine: mask & 2 != 0)
+            let expected = UpdateComponent.allCases.enumerated().compactMap {
+                mask & (1 << $0.offset) != 0 ? $0.element : nil
+            }
+            precondition(launched == expected)
+            precondition(menu.menuSummary?.contains("stale") == false)
+            if expected.isEmpty {
+                precondition(menu.menuSummary?.contains("No components") == true)
+            } else {
+                precondition(menu.menuSummary?.contains("Checking") == true)
+                for component in expected { menu.report(component, .current) }
+                precondition(menu.menuSummary?.contains("up to date") == true)
+            }
+        }
+        print("PASS: menu checks only enabled rows, all eight combinations, empty and current feedback")
+        var mixed: UpdateCoordinator!
+        mixed = UpdateCoordinator { component in
+            switch component {
+            case .gui: mixed.report(.gui, .failed("offline"))
+            case .engine: mixed.report(.engine, .available("1.13.0"))
+            case .driver: mixed.report(.driver, .current)
+            }
+        }
+        mixed.checkEnabled(prefs, engine: true)
+        let summary = mixed.menuSummary ?? ""
+        precondition(summary.contains("Kanata GUI: check failed") && summary.contains("offline"))
+        precondition(summary.contains("Kanata engine: 1.13.0 available"))
+        precondition(summary.contains("Virtual keyboard driver: up to date"))
+        print("PASS: synchronous failure does not suppress later offers or current results")
         let version = "1.13.0"
         precondition(prefs.offer(version) == version)
         prefs.ignored.append(version)
