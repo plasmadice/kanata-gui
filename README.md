@@ -7,6 +7,13 @@ Kanata GUI supervises the [Kanata](https://github.com/jtroo/kanata) keyboard rem
 
 Keep the app in the menu bar for recovery. You can close Settings. **To stop remapping, choose Pause, not Quit.**
 
+<p>
+  <a href="docs/images/kanata-general.png"><img src="docs/images/kanata-general.png" width="49%" align="top" alt="General settings with ~/.config/kanata/kanata.kbd selected and validated"></a>
+  <a href="docs/images/kanata-devices.png"><img src="docs/images/kanata-devices.png" width="49%" align="top" alt="Devices settings with the built-in keyboard selected and a USB keyboard excluded"></a>
+</p>
+
+*Example setup: choose a `.kbd` file in General, then select which keyboards to remap in Devices. Click either screenshot to enlarge it.*
+
 ## Install
 
 You’ll need an Apple Silicon Mac running macOS 14 or later, administrator approval and a trusted Kanata `.kbd` file. Don’t install alongside another Kanata manager or a shared Karabiner setup.
